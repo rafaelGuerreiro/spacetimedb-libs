@@ -16,6 +16,12 @@ Contains Rust libraries that provide common backend functionalities for Spacetim
 
 Each crate is independent. Add only the ones your module needs.
 
+### `/python`
+A [uv](https://docs.astral.sh/uv/) workspace with the Python projects, see [python/README.md](python/README.md):
+
+- **`stdb-module`**: Backend. Write a SpacetimeDB module in Python, run as wasm on RustPython
+- **`stdb-sdk`**: Frontend. Python client SDK for SpacetimeDB (early scaffold)
+
 ## Getting Started
 
 ```toml
