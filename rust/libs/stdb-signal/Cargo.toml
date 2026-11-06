@@ -1,0 +1,20 @@
+[package]
+name = "stdb-signal"
+description = "In-module signal bus for SpacetimeDB: sync handlers in the same transaction, deferred handlers in their own."
+readme = "README.md"
+documentation = "https://github.com/rafaelGuerreiro/spacetimedb-libs/tree/main/rust/libs/stdb-signal"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+homepage.workspace = true
+repository.workspace = true
+authors.workspace = true
+license.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+stdb-error.workspace = true
+stdb-validate.workspace = true
+spacetimedb.workspace = true
+log.workspace = true

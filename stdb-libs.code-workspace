@@ -1,0 +1,13 @@
+{
+	"folders": [
+		{
+			"name": "spacetimedb-libs",
+			"path": "."
+		},
+		{
+			"name": "rust",
+			"path": "rust"
+		}
+	],
+	"settings": {}
+}

@@ -1,0 +1,19 @@
+[package]
+name = "stdb-match"
+description = "Core utilities and common functionality for SpacetimeDB-based game development."
+readme = "README.md"
+documentation = "https://github.com/rafaelGuerreiro/spacetimedb-libs/tree/main/rust/libs/stdb-match"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+homepage.workspace = true
+repository.workspace = true
+authors.workspace = true
+license.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+spacetimedb.workspace = true
+log.workspace = true
+thiserror.workspace = true

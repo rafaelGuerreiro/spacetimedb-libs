@@ -1,0 +1,122 @@
+use spacetimedb::{ReducerContext, Uuid};
+use std::fmt::Display;
+use stdb_error::{DbError, DbResult, ErrorMapper};
+use thiserror::Error;
+
+#[must_use]
+pub fn validate_str(name: impl Display, value: &str, min_length: u64, max_length: u64) -> DbResult<()> {
+    let len = value.len() as u64;
+    if min_length > 0 && value.is_empty() {
+        Err(ValidationError::required_field(name))
+    } else if len < min_length {
+        Err(ValidationError::field_too_small(name, min_length))
+    } else if len > max_length {
+        Err(ValidationError::field_too_large(name, max_length))
+    } else {
+        Ok(())
+    }
+}
+
+#[must_use]
+pub fn validate_uuid(name: impl Display, uuid: &Uuid) -> DbResult<()> {
+    // NIL and MAX are sentinels, never ids issued by the server.
+    if *uuid == Uuid::NIL || *uuid == Uuid::MAX {
+        return Err(ValidationError::invalid_uuid(name));
+    }
+
+    Ok(())
+}
+
+macro_rules! impl_validate_numeric {
+    ($display:tt, $type:ty) => {
+        #[must_use]
+        pub fn $display(name: impl Display, value: $type, min_value: $type, max_value: $type) -> DbResult<()> {
+            if value < min_value {
+                Err(ValidationError::field_too_small(name, min_value))
+            } else if value > max_value {
+                Err(ValidationError::field_too_large(name, max_value))
+            } else {
+                Ok(())
+            }
+        }
+    };
+}
+
+impl_validate_numeric!(validate_u8, u8);
+impl_validate_numeric!(validate_u16, u16);
+impl_validate_numeric!(validate_u32, u32);
+impl_validate_numeric!(validate_u64, u64);
+impl_validate_numeric!(validate_u128, u128);
+impl_validate_numeric!(validate_usize, usize);
+
+impl_validate_numeric!(validate_i8, i8);
+impl_validate_numeric!(validate_i16, i16);
+impl_validate_numeric!(validate_i32, i32);
+impl_validate_numeric!(validate_i64, i64);
+impl_validate_numeric!(validate_i128, i128);
+impl_validate_numeric!(validate_isize, isize);
+
+pub trait ValidateExt {
+    #[must_use]
+    fn require_private_access(&self) -> DbResult<()>;
+}
+
+impl ValidateExt for ReducerContext {
+    fn require_private_access(&self) -> DbResult<()> {
+        if self.sender() != self.database_identity() {
+            return Err(DbError::unauthorized());
+        }
+
+        Ok(())
+    }
+}
+
+#[derive(Debug, Error)]
+pub enum ValidationError {
+    #[error("Field '{0}' is required")]
+    RequiredField(String),
+
+    #[error("Field '{0}' must be at least {1}")]
+    FieldTooSmall(String, String),
+
+    #[error("Field '{0}' must be at most {1}")]
+    FieldTooLarge(String, String),
+
+    #[error("Field '{0}' must be a valid UUID")]
+    InvalidUuid(String),
+}
+
+impl ValidationError {
+    pub fn required_field(name: impl Display) -> DbError {
+        ValidationError::RequiredField(name.to_string()).map_validation()
+    }
+
+    pub fn field_too_small(name: impl Display, min_length: impl Display) -> DbError {
+        ValidationError::FieldTooSmall(name.to_string(), min_length.to_string()).map_validation()
+    }
+
+    pub fn field_too_large(name: impl Display, max_length: impl Display) -> DbError {
+        ValidationError::FieldTooLarge(name.to_string(), max_length.to_string()).map_validation()
+    }
+
+    pub fn invalid_uuid(name: impl Display) -> DbError {
+        ValidationError::InvalidUuid(name.to_string()).map_validation()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_uuid_rejects_sentinels() {
+        assert!(validate_uuid("id", &Uuid::NIL).is_err());
+        assert!(validate_uuid("id", &Uuid::MAX).is_err());
+    }
+
+    #[test]
+    fn validate_uuid_accepts_regular_uuid() {
+        let uuid = Uuid::parse_str("0197f231-554c-7001-8203-040506070809").unwrap();
+        assert!(validate_uuid("id", &uuid).is_ok());
+    }
+}

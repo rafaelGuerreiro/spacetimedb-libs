@@ -1,0 +1,17 @@
+[package]
+name = "stdb-dice"
+description = "Dice rolls on top of the SpacetimeDB reducer RNG."
+readme = "README.md"
+documentation = "https://github.com/rafaelGuerreiro/spacetimedb-libs/tree/main/rust/libs/stdb-dice"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+homepage.workspace = true
+repository.workspace = true
+authors.workspace = true
+license.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+spacetimedb.workspace = true

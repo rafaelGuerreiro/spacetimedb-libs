@@ -1,0 +1,27 @@
+[workspace]
+resolver = "2"
+members = ["libs/*"]
+
+[workspace.package]
+version = "0.2.0"
+edition = "2024"
+# Trait upcasting (dyn Signal -> dyn Any) is stable since 1.86.
+rust-version = "1.86"
+homepage = "https://github.com/rafaelGuerreiro/spacetimedb-libs"
+repository = "https://github.com/rafaelGuerreiro/spacetimedb-libs"
+authors = ["Rafael Guerreiro"]
+license = "MIT"
+keywords = ["spacetimedb", "game-development"]
+categories = ["game-development"]
+
+[workspace.dependencies]
+stdb-error = { path = "libs/stdb-error", version = "0.2.0" }
+stdb-uuid = { path = "libs/stdb-uuid", version = "0.2.0" }
+stdb-dice = { path = "libs/stdb-dice", version = "0.2.0" }
+stdb-duration = { path = "libs/stdb-duration", version = "0.2.0" }
+stdb-validate = { path = "libs/stdb-validate", version = "0.2.0" }
+stdb-signal = { path = "libs/stdb-signal", version = "0.2.0" }
+
+spacetimedb = { version = "^2.14", features = ["unstable"] }
+log = "^0.4"
+thiserror = "^2.0"

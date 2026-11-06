@@ -1,0 +1,17 @@
+[package]
+name = "stdb-error"
+description = "Shared error type (DbError / DbResult) for SpacetimeDB modules."
+readme = "README.md"
+documentation = "https://github.com/rafaelGuerreiro/spacetimedb-libs/tree/main/rust/libs/stdb-error"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+homepage.workspace = true
+repository.workspace = true
+authors.workspace = true
+license.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+thiserror.workspace = true

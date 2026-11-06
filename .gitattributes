@@ -1,0 +1,19 @@
+# Normalize line endings; contributors on Windows get LF in the repo.
+* text=auto eol=lf
+
+*.rs     text diff=rust
+*.toml   text
+*.md     text diff=markdown
+*.json   text
+*.yml    text
+*.yaml   text
+*.sh     text eol=lf
+
+*.png    binary
+*.jpg    binary
+*.gif    binary
+*.ico    binary
+*.wasm   binary
+
+# Generated; collapsed in GitHub diffs.
+Cargo.lock linguist-generated=true
