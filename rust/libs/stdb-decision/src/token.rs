@@ -9,7 +9,7 @@ const MAX_URL_LEN: u64 = 2_048;
 const MAX_MODEL_LEN: u64 = 256;
 
 /// The API token for one provider. The table is private: clients can't subscribe to it.
-#[table(accessor = stdb_decision_token_v1, name = "stdb_decision_token_v1")]
+#[table(accessor = stdb_decision_token_v1, name = "stdb_decision_token_v1", private)]
 pub struct StdbDecisionTokenV1 {
     #[primary_key]
     pub provider: DecisionProviderV1,

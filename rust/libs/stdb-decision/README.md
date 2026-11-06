@@ -121,16 +121,21 @@ fn on_decision(ctx: &ReducerContext, done: &DecisionCompletedV1) -> DbResult<()>
   uses it fails to link (`undefined symbol: __stdb_signal_dispatch_v1`).
 - `request_decision` fails right away if the request is invalid or the provider has no token.
 - A provider or network failure is not lost: it is saved as `DecisionOutcomeV1::Failed` and the handler runs.
-- The result stays in `stdb_decision_result_v1`. Delete the row when you have used it.
+- The result stays in `stdb_decision_result_v1`, and the requester can read it through `vw_stdb_decision_result_v1`.
+  Delete the row when you have used it.
 
-## Tables and procedures
+## Tables, views and procedures
+
+All tables are private. Clients read their own data through views.
 
 | Name | Kind | Feature | Purpose |
 |---|---|---|---|
-| `stdb_decision_token_v1` | private table | always | API token per provider |
+| `stdb_decision_token_v1` | private table | always | API token per provider. No view: it holds secrets |
 | `stdb_decision_request_v1` | private scheduled table | `queue` | queued requests |
-| `stdb_decision_request_run_v1` | scheduled procedure | `queue` | calls the provider, saves the result, emits the signal; clients can't call it |
 | `stdb_decision_result_v1` | private table | `queue` | outcome of each request |
+| `vw_stdb_decision_request_v1` | public view | `queue` | the caller's requests that have not started |
+| `vw_stdb_decision_result_v1` | public view | `queue` | the caller's results |
+| `stdb_decision_request_run_v1` | scheduled procedure | `queue` | calls the provider, saves the result, emits the signal; clients can't call it |
 
 ## Limits
 

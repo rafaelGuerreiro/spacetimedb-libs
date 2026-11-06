@@ -8,6 +8,7 @@ use stdb_validate::ValidateExt;
 #[table(
     accessor = stdb_deferred_signal_v1,
     name = "stdb_deferred_signal_v1",
+    private,
     scheduled(stdb_deferred_signal_run_v1)
 )]
 #[derive(Debug)]

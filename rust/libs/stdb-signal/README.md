@@ -60,7 +60,7 @@ fn route(ctx: &ReducerContext, dispatch: &Dispatch<'_>) -> DbResult<()> {
 
 | Name | Kind | Purpose |
 |---|---|---|
-| `stdb_deferred_signal_v1` | private scheduled table | pending deferred signals (BSATN payload + `NAME`) |
+| `stdb_deferred_signal_v1` | private scheduled table | pending deferred signals (BSATN payload + `NAME`). No view: it only drives the scheduler |
 | `stdb_deferred_signal_run_v1` | scheduled reducer | runs the route for one job; clients can't call it |
 
 ## Not SpacetimeDB event tables

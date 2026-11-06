@@ -4,7 +4,7 @@
 //! yes/no probability, one choice out of several, or a score on ordered levels. Both providers take
 //! the same [`DecisionRequestV1`] and return the same [`DecisionResponseV1`].
 //!
-//! The API token for each provider lives in a private table. Register it with
+//! The API token for each provider lives in a private table that has no view. Register it with
 //! [`DecisionTokenExt::register_decision_token`] from a reducer of your own.
 //!
 //! There are two ways to ask:
@@ -33,7 +33,8 @@ pub use client::DecisionProcedureExt;
 #[cfg(feature = "queue")]
 pub use queue::{
     DecisionCompletedV1, DecisionOutcomeV1, DecisionQueueExt, StdbDecisionRequestV1, StdbDecisionResultV1,
-    stdb_decision_request_run_v1, stdb_decision_request_v1, stdb_decision_result_v1,
+    stdb_decision_request_run_v1, stdb_decision_request_v1, stdb_decision_result_v1, vw_stdb_decision_request_v1,
+    vw_stdb_decision_result_v1,
 };
 pub use token::{DecisionTokenExt, StdbDecisionTokenV1, stdb_decision_token_v1};
 pub use types::{

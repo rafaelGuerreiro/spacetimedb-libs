@@ -1,5 +1,8 @@
 use crate::{DecisionProcedureExt, DecisionProviderV1, DecisionRequestV1, DecisionResponseV1, token::stdb_decision_token_v1};
-use spacetimedb::{Identity, ProcedureContext, ReducerContext, ScheduleAt, SpacetimeType, Table, Timestamp, procedure, table};
+use spacetimedb::{
+    Identity, ProcedureContext, ReducerContext, ScheduleAt, SpacetimeType, Table, Timestamp, ViewContext, procedure, table,
+    view,
+};
 use stdb_error::{DbError, DbResult, ResultExt};
 use stdb_signal::{Signal, SignalExt};
 use stdb_validate::{ValidateExt, validate_str};
@@ -19,6 +22,7 @@ pub enum DecisionOutcomeV1 {
 #[table(
     accessor = stdb_decision_request_v1,
     name = "stdb_decision_request_v1",
+    private,
     scheduled(stdb_decision_request_run_v1)
 )]
 #[derive(Debug)]
@@ -28,6 +32,7 @@ pub struct StdbDecisionRequestV1 {
     pub request_id: u64,
     pub scheduled_at: ScheduleAt,
     /// Who queued it. In the scheduled procedure, `ctx.sender()` is the module itself.
+    #[index(btree)]
     pub requester: Identity,
     pub request: DecisionRequestV1,
     /// Opaque text that comes back in [`DecisionCompletedV1`], for example the id of the row you are deciding on.
@@ -36,17 +41,30 @@ pub struct StdbDecisionRequestV1 {
 }
 
 /// The outcome of one request. Delete the row once your handler has used it.
-#[table(accessor = stdb_decision_result_v1, name = "stdb_decision_result_v1")]
+#[table(accessor = stdb_decision_result_v1, name = "stdb_decision_result_v1", private)]
 #[derive(Debug)]
 pub struct StdbDecisionResultV1 {
     #[primary_key]
     pub request_id: u64,
+    #[index(btree)]
     pub requester: Identity,
     pub provider: DecisionProviderV1,
     pub tag: String,
     pub outcome: DecisionOutcomeV1,
     pub requested_at: Timestamp,
     pub completed_at: Timestamp,
+}
+
+/// The caller's own requests that have not started yet.
+#[view(accessor = vw_stdb_decision_request_v1, name = "vw_stdb_decision_request_v1", public)]
+pub fn vw_stdb_decision_request_v1(ctx: &ViewContext) -> Vec<StdbDecisionRequestV1> {
+    ctx.db.stdb_decision_request_v1().requester().filter(ctx.sender()).collect()
+}
+
+/// The caller's own results.
+#[view(accessor = vw_stdb_decision_result_v1, name = "vw_stdb_decision_result_v1", public)]
+pub fn vw_stdb_decision_result_v1(ctx: &ViewContext) -> Vec<StdbDecisionResultV1> {
+    ctx.db.stdb_decision_result_v1().requester().filter(ctx.sender()).collect()
 }
 
 /// Emitted through `stdb-signal` once the result row is saved. Handle it in your route: that handler is
