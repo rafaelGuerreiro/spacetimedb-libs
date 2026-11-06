@@ -280,7 +280,7 @@ func (c *Connection) handle(msg serverMessage) error {
 			return err
 		}
 		c.resolve(msg)
-	case serverOneOffQueryResult:
+	case serverOneOffQueryResult, serverProcedureResult:
 		c.resolve(msg)
 	}
 	return nil

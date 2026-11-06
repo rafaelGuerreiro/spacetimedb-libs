@@ -100,12 +100,19 @@ var scalarKinds = map[reflect.Kind]kind{
 }
 
 // typeOf derives the SATS type of Go type t, using the same rules as the bsatn codec.
+//
+// The host requires every product and sum that isn't one of its special types to be a
+// named entry in the typespace, used by reference. So structs, enums and sums become
+// refs; scalars, arrays, options and the special types stay inline.
 func typeOf(t reflect.Type) (algType, error) {
 	if err := bsatn.CheckType(t); err != nil {
 		return algType{}, err
 	}
 	if special, ok := specialTypes[t]; ok {
 		return special, nil
+	}
+	if _, ok := bsatn.LookupSum(t); ok {
+		return refTo(t)
 	}
 	if k, ok := scalarKinds[t.Kind()]; ok {
 		return scalar(k), nil
@@ -124,14 +131,74 @@ func typeOf(t reflect.Type) (algType, error) {
 		}
 		return option(elem), nil
 	case reflect.Struct:
-		return structType(t)
+		return refTo(t)
 	default:
 		// CheckType accepted it, so a mapping is missing here. Fail loudly rather than guess.
 		return algType{}, fmt.Errorf("spacetimedb: no SATS type for %s", t)
 	}
 }
 
-func structType(t reflect.Type) (algType, error) {
+func refTo(t reflect.Type) (algType, error) {
+	ref, err := namedRef(t)
+	if err != nil {
+		return algType{}, err
+	}
+	return algType{kind: kindRef, ref: ref}, nil
+}
+
+// namedRef returns the typespace reference for struct, enum or sum type t, adding it
+// under its Go type name on first use. Types are shared by identity, so a table's row
+// type, a view's row type and a nested field of the same type all point at one entry.
+func namedRef(t reflect.Type) (uint32, error) {
+	if ref, ok := registry.namedRefs[t]; ok {
+		return ref, nil
+	}
+	name := t.Name()
+	if name == "" {
+		return 0, fmt.Errorf("type %s has no name: SpacetimeDB needs a name for each struct, so declare it as a named type", t)
+	}
+	for _, e := range registry.typespace {
+		if e.name == name {
+			return 0, fmt.Errorf("two different Go types are both named %q (%s and %s); rename one", name, e.goType, t)
+		}
+	}
+	var body algType
+	var err error
+	if info, ok := bsatn.LookupSum(t); ok {
+		body, err = sumBody(t, info)
+	} else {
+		body, err = productOf(t)
+	}
+	if err != nil {
+		return 0, err
+	}
+	registry.typespace = append(registry.typespace, typeEntry{name: name, goType: t, typ: body})
+	ref := uint32(len(registry.typespace) - 1)
+	if registry.namedRefs == nil {
+		registry.namedRefs = map[reflect.Type]uint32{}
+	}
+	registry.namedRefs[t] = ref
+	return ref, nil
+}
+
+// sumBody builds the sum for a type registered with bsatn.RegisterSum or RegisterEnum.
+func sumBody(t reflect.Type, info bsatn.SumInfo) (algType, error) {
+	variants := make([]algField, len(info.Variants))
+	for i, v := range info.Variants {
+		payload := product() // enum variants carry no data
+		if v.Type != nil {
+			var err error
+			if payload, err = typeOf(v.Type); err != nil {
+				return algType{}, fmt.Errorf("variant %s of %s: %w", v.Name, t, err)
+			}
+		}
+		variants[i] = algField{name: v.Name, typ: payload}
+	}
+	return sum(variants...), nil
+}
+
+// productOf builds the inline product of a struct's exported fields.
+func productOf(t reflect.Type) (algType, error) {
 	fields := bsatn.StructFields(t)
 	out := make([]algField, len(fields))
 	for i, f := range fields {

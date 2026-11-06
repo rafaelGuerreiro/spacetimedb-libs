@@ -74,3 +74,51 @@ func readArgs(source uint32) ([]byte, error) {
 	}
 	return data, nil
 }
+
+// hostReturnedView is the status the host expects from view calls that wrote rows to the sink.
+const hostReturnedView = 2
+
+// callView is the body of the __call_view__ and __call_view_anon__ exports.
+// A failing view traps: the host has no channel to report a view error.
+func callView(list []*viewSchema, id uint32, sender bsatn.Identity, args, sink uint32) int32 {
+	payload, err := readArgs(args)
+	if err != nil {
+		trap(err)
+	}
+	result, err := dispatchView(list, int(id), sender, payload)
+	if err != nil {
+		trap(err)
+	}
+	if err := sys.writeSink(sink, result); err != nil {
+		trap(fmt.Errorf("spacetimedb: write view result: %w", err))
+	}
+	return hostReturnedView
+}
+
+// callProcedure is the body of the __call_procedure__ export. Procedures always return 0
+// or trap, so an error is logged and then trapped.
+func callProcedure(id uint32, sender [4]uint64, connLo, connHi, timestamp uint64, args, sink uint32) int32 {
+	ctx := &ProcedureContext{
+		Sender:       senderIdentity(sender),
+		ConnectionID: connectionID(connLo, connHi),
+		Timestamp:    bsatn.Timestamp(int64(timestamp)),
+	}
+	payload, err := readArgs(args)
+	if err != nil {
+		trap(err)
+	}
+	result, err := dispatchProcedure(int(id), ctx, payload)
+	if err != nil {
+		trap(err)
+	}
+	if err := sys.writeSink(sink, result); err != nil {
+		trap(fmt.Errorf("spacetimedb: write procedure result: %w", err))
+	}
+	return 0
+}
+
+// trap logs err to the module log, then panics so the host sees the failure.
+func trap(err error) {
+	Logf(LogError, "%v", err)
+	panic(err.Error())
+}

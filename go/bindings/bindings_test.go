@@ -542,7 +542,9 @@ func TestTypeDerivation(t *testing.T) {
 		Opt   *string
 		When  bsatn.Timestamp
 	}
-	typ, err := typeOf(reflect.TypeFor[row]())
+	resetRegistry()
+	t.Cleanup(resetRegistry)
+	typ, err := productOf(reflect.TypeFor[row]())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -565,5 +567,243 @@ func TestTypeDerivationRejectsUnsupported(t *testing.T) {
 	type bad struct{ N int }
 	if _, err := typeOf(reflect.TypeFor[bad]()); err == nil {
 		t.Fatal("expected an error for int")
+	}
+}
+
+func fillItems(t *testing.T, tbl *Table[item], names ...string) {
+	t.Helper()
+	for _, n := range names {
+		if _, err := tbl.Insert(item{Name: n}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func ids(rows []item) []uint64 {
+	out := make([]uint64, len(rows))
+	for i, r := range rows {
+		out[i] = r.ID
+	}
+	return out
+}
+
+func TestRangeBounds(t *testing.T) {
+	tbl, _ := setup(t)
+	byID := Unique[uint64](tbl, "id")
+	fillItems(t, tbl, "a", "b", "c", "d", "e") // ids 1..5
+
+	tests := []struct {
+		name         string
+		lower, upper Bound[uint64]
+		want         []uint64
+	}{
+		{"inclusive both", Included(uint64(2)), Included(uint64(4)), []uint64{2, 3, 4}},
+		{"exclusive both", Excluded(uint64(2)), Excluded(uint64(4)), []uint64{3}},
+		{"open upper", Included(uint64(4)), Unbounded[uint64](), []uint64{4, 5}},
+		{"open lower", Unbounded[uint64](), Excluded(uint64(3)), []uint64{1, 2}},
+		{"everything", Unbounded[uint64](), Unbounded[uint64](), []uint64{1, 2, 3, 4, 5}},
+		{"empty", Included(uint64(9)), Unbounded[uint64](), []uint64{}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			rows, err := byID.Range(tc.lower, tc.upper)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := ids(rows); !reflect.DeepEqual(got, tc.want) && !(len(got) == 0 && len(tc.want) == 0) {
+				t.Fatalf("ids = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDeleteRange(t *testing.T) {
+	tbl, _ := setup(t)
+	byID := Unique[uint64](tbl, "id")
+	fillItems(t, tbl, "a", "b", "c", "d")
+	n, err := byID.DeleteRange(Included(uint64(2)), Included(uint64(3)))
+	if err != nil || n != 2 {
+		t.Fatalf("DeleteRange = %d, %v", n, err)
+	}
+	rows, _ := tbl.All()
+	if got := ids(rows); !reflect.DeepEqual(got, []uint64{1, 4}) {
+		t.Fatalf("remaining = %v", got)
+	}
+}
+
+type ranked struct {
+	ID   uint64 `stdb:"primary_key"`
+	Team string
+	Rank uint32
+}
+
+func TestScanValidatesPrefixAndRangeTypes(t *testing.T) {
+	resetRegistry()
+	t.Cleanup(resetRegistry)
+	tbl := NewTable[ranked]("ranked", WithIndex("team", "rank"))
+	type teamRank struct {
+		Team string
+		Rank uint32
+	}
+	idx := BTree[teamRank](tbl, "team", "rank")
+	type team struct{ Team string }
+
+	// Valid shapes reach the host, which is unavailable here: they must fail there, not in validation.
+	for name, fn := range map[string]func() (err error){
+		"valid prefix": func() error {
+			_, err := buildRange(idx.h.layout(), team{"red"}, Included(uint32(1)), Unbounded[uint32]())
+			return err
+		},
+		"empty prefix": func() error {
+			_, err := buildRange(idx.h.layout(), struct{}{}, Included("a"), Unbounded[string]())
+			return err
+		},
+	} {
+		if err := fn(); err != nil {
+			t.Errorf("%s: unexpected error %v", name, err)
+		}
+	}
+	bad := map[string]func() error{
+		"wrong range type": func() error {
+			_, err := buildRange(idx.h.layout(), team{"red"}, Included("x"), Unbounded[string]())
+			return err
+		},
+		"wrong prefix type": func() error {
+			type wrong struct{ Team uint32 }
+			_, err := buildRange(idx.h.layout(), wrong{1}, Included(uint32(1)), Unbounded[uint32]())
+			return err
+		},
+		"prefix too long": func() error {
+			_, err := buildRange(idx.h.layout(), teamRank{"red", 1}, Included(uint32(1)), Unbounded[uint32]())
+			return err
+		},
+		"prefix not a struct": func() error {
+			_, err := buildRange(idx.h.layout(), "red", Included(uint32(1)), Unbounded[uint32]())
+			return err
+		},
+	}
+	for name, fn := range bad {
+		if err := fn(); err == nil {
+			t.Errorf("%s: expected an error", name)
+		}
+	}
+}
+
+func TestBuildRangeEncodesBoundsAndPrefix(t *testing.T) {
+	resetRegistry()
+	t.Cleanup(resetRegistry)
+	tbl := NewTable[ranked]("ranked", WithIndex("team", "rank"))
+	type teamRank struct {
+		Team string
+		Rank uint32
+	}
+	type team struct{ Team string }
+	idx := BTree[teamRank](tbl, "team", "rank")
+	a, err := buildRange(idx.h.layout(), team{"r"}, Excluded(uint32(7)), Unbounded[uint32]())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.prefixElems != 1 || !reflect.DeepEqual(a.prefix, []byte{1, 0, 0, 0, 'r'}) ||
+		!reflect.DeepEqual(a.lower, []byte{1, 7, 0, 0, 0}) || !reflect.DeepEqual(a.upper, []byte{2}) {
+		t.Fatalf("args = %+v", a)
+	}
+}
+
+type level uint8
+
+var _ = bsatn.RegisterEnum[level]("Low", "High")
+
+func TestEnumsBecomeNamedSums(t *testing.T) {
+	resetRegistry()
+	t.Cleanup(resetRegistry)
+	typ, err := typeOf(reflect.TypeFor[level]())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if typ.kind != kindRef || len(registry.typespace) != 1 || registry.typespace[0].name != "level" {
+		t.Fatalf("an enum must become a named typespace entry, got %+v / %+v", typ, registry.typespace)
+	}
+	w := bsatn.NewWriter(32)
+	registry.typespace[0].typ.encode(w)
+	want := "01" + "02000000" + // sum, 2 variants
+		"00" + "03000000" + hex.EncodeToString([]byte("Low")) + "02" + "00000000" +
+		"00" + "04000000" + hex.EncodeToString([]byte("High")) + "02" + "00000000"
+	if got := hex.EncodeToString(w.Bytes()); got != want {
+		t.Fatalf("encoding = %s\n want     = %s", got, want)
+	}
+}
+
+type payload interface{ isPayload() }
+type ping struct{ N uint32 }
+type pong struct{}
+
+func (ping) isPayload() {}
+func (pong) isPayload() {}
+
+var _ = bsatn.RegisterSum[payload](bsatn.Variant[ping]("Ping"), bsatn.Variant[pong]("Pong"))
+
+func TestSumVariantsAreNamedRefs(t *testing.T) {
+	resetRegistry()
+	t.Cleanup(resetRegistry)
+	typ, err := typeOf(reflect.TypeFor[payload]())
+	if err != nil || typ.kind != kindRef {
+		t.Fatalf("typeOf = %+v, %v", typ, err)
+	}
+	var names []string
+	for _, e := range registry.typespace {
+		names = append(names, e.name)
+	}
+	if strings.Join(names, ",") != "ping,pong,payload" {
+		t.Fatalf("typespace = %v, want variant structs before the sum", names)
+	}
+	body := registry.typespace[2].typ
+	if body.kind != kindSum || body.fields[0].name != "Ping" || body.fields[0].typ.kind != kindRef {
+		t.Fatalf("sum body = %+v", body)
+	}
+}
+
+func TestNestedStructsAreSharedNamedTypes(t *testing.T) {
+	resetRegistry()
+	t.Cleanup(resetRegistry)
+	type point struct{ X, Y int32 }
+	type segment struct{ From, To point }
+	if _, err := typeOf(reflect.TypeFor[segment]()); err != nil {
+		t.Fatal(err)
+	}
+	if len(registry.typespace) != 2 || registry.typespace[0].name != "point" || registry.typespace[1].name != "segment" {
+		t.Fatalf("typespace = %+v, want one shared point entry then segment", registry.typespace)
+	}
+}
+
+func TestNamedRefRejectsAnonymousAndClashingTypes(t *testing.T) {
+	resetRegistry()
+	t.Cleanup(resetRegistry)
+	if _, err := namedRef(reflect.TypeOf(struct{ A uint8 }{})); err == nil || !strings.Contains(err.Error(), "no name") {
+		t.Fatalf("anonymous struct: %v", err)
+	}
+	type clash struct{ A uint8 }
+	if _, err := namedRef(reflect.TypeFor[clash]()); err != nil {
+		t.Fatal(err)
+	}
+	other := func() reflect.Type { type clash struct{ B uint16 }; return reflect.TypeFor[clash]() }()
+	if _, err := namedRef(other); err == nil || !strings.Contains(err.Error(), "both named") {
+		t.Fatalf("clashing names: %v", err)
+	}
+}
+
+func TestScanInfersTypesAndRunsThroughTheHost(t *testing.T) {
+	tbl, _ := setup(t)
+	fillItems(t, tbl, "a", "b", "c")
+	idx := BTree[uint64](tbl, "id")
+	rows, err := Scan(idx, struct{}{}, Excluded(uint64(1)), Unbounded[uint64]())
+	if err != nil || !reflect.DeepEqual(ids(rows), []uint64{2, 3}) {
+		t.Fatalf("Scan = %v, %v", ids(rows), err)
+	}
+	n, err := DeleteScan(idx, struct{}{}, Included(uint64(3)), Unbounded[uint64]())
+	if err != nil || n != 1 {
+		t.Fatalf("DeleteScan = %d, %v", n, err)
+	}
+	if _, err := Scan(idx, struct{}{}, Included("x"), Unbounded[string]()); err == nil {
+		t.Fatal("a range of the wrong type must fail before reaching the host")
 	}
 }

@@ -21,9 +21,17 @@ type host interface {
 	// scanIndexPoint returns the rows whose index key equals point, as concatenated BSATN.
 	scanIndexPoint(index indexID, point []byte) ([]byte, error)
 	deleteByIndexPoint(index indexID, point []byte) (uint32, error)
+	// scanIndexRange returns the rows whose first prefixElems columns equal prefix and whose
+	// next column lies between the BSATN-encoded bounds, as concatenated BSATN.
+	scanIndexRange(index indexID, prefix []byte, prefixElems uint16, lower, upper []byte) ([]byte, error)
+	deleteByIndexRange(index indexID, prefix []byte, prefixElems uint16, lower, upper []byte) (uint32, error)
 	rowCount(table tableID) (uint64, error)
 	readSource(source uint32) ([]byte, error)
 	writeSink(sink uint32, data []byte) error
+	// startTx opens a mutable transaction for a procedure and returns its timestamp.
+	startTx() (int64, error)
+	commitTx() error
+	abortTx() error
 	// moduleIdentity returns the identity of this database, as little-endian bytes.
 	moduleIdentity() [32]byte
 	log(level LogLevel, message string)
@@ -48,8 +56,17 @@ func (unavailableHost) scanIndexPoint(indexID, []byte) ([]byte, error) { panic(u
 func (unavailableHost) deleteByIndexPoint(indexID, []byte) (uint32, error) {
 	panic(unavailableMessage)
 }
+func (unavailableHost) scanIndexRange(indexID, []byte, uint16, []byte, []byte) ([]byte, error) {
+	panic(unavailableMessage)
+}
+func (unavailableHost) deleteByIndexRange(indexID, []byte, uint16, []byte, []byte) (uint32, error) {
+	panic(unavailableMessage)
+}
 func (unavailableHost) rowCount(tableID) (uint64, error)  { panic(unavailableMessage) }
 func (unavailableHost) readSource(uint32) ([]byte, error) { panic(unavailableMessage) }
 func (unavailableHost) writeSink(uint32, []byte) error    { panic(unavailableMessage) }
+func (unavailableHost) startTx() (int64, error)           { panic(unavailableMessage) }
+func (unavailableHost) commitTx() error                   { panic(unavailableMessage) }
+func (unavailableHost) abortTx() error                    { panic(unavailableMessage) }
 func (unavailableHost) moduleIdentity() [32]byte          { panic(unavailableMessage) }
 func (unavailableHost) log(LogLevel, string)              { panic(unavailableMessage) }

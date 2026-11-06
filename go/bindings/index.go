@@ -134,7 +134,9 @@ func (i *Index[T, K]) Filter(key K) ([]T, error) { return i.h.filter(key) }
 func (i *Index[T, K]) Delete(key K) (uint32, error) { return i.h.delete(key) }
 
 // UniqueIndex is a handle to a unique BTree index, keyed by K.
-type UniqueIndex[T, K any] struct{ h *indexHandle[T, K] }
+//
+// It has every Index method too, so ranges and deletes work on it.
+type UniqueIndex[T, K any] struct{ Index[T, K] }
 
 // Unique returns a handle to the unique index over columns, which must be declared with
 // the `unique` or `primary_key` struct tag or WithUniqueIndex. K is the key type: the
@@ -146,7 +148,7 @@ func Unique[K, T any](t *Table[T], columns ...string) *UniqueIndex[T, K] {
 	if err != nil {
 		panic(err.Error())
 	}
-	return &UniqueIndex[T, K]{h: h}
+	return &UniqueIndex[T, K]{Index[T, K]{h: h}}
 }
 
 // Find returns the row whose key equals key, and whether one exists.
@@ -165,9 +167,6 @@ func (u *UniqueIndex[T, K]) Find(key K) (T, bool, error) {
 		return zero, false, fmt.Errorf("spacetimedb: unique index %q matched %d rows", u.h.schema.name, len(rows))
 	}
 }
-
-// Delete removes the row whose key equals key and returns how many were removed (0 or 1).
-func (u *UniqueIndex[T, K]) Delete(key K) (uint32, error) { return u.h.delete(key) }
 
 // Update replaces the row that has the same key as row. It returns the stored row.
 // It returns ErrNoSuchRow when no row matches.
@@ -190,4 +189,162 @@ func (u *UniqueIndex[T, K]) Update(row T) (T, error) {
 		return zero, fmt.Errorf("spacetimedb: update %q via index %q: %w", u.h.table.schema.name, u.h.schema.name, err)
 	}
 	return u.h.table.applyGenerated(row, generated)
+}
+
+// Bound is one end of a range: inclusive, exclusive or unbounded.
+type Bound[K any] struct {
+	kind  uint8
+	value K
+}
+
+// Bound variant tags, as encoded by the host's std::ops::Bound.
+const (
+	boundIncluded  = 0
+	boundExcluded  = 1
+	boundUnbounded = 2
+)
+
+// Included returns a bound that includes v.
+func Included[K any](v K) Bound[K] { return Bound[K]{kind: boundIncluded, value: v} }
+
+// Excluded returns a bound that excludes v.
+func Excluded[K any](v K) Bound[K] { return Bound[K]{kind: boundExcluded, value: v} }
+
+// Unbounded returns a bound that extends without limit.
+func Unbounded[K any]() Bound[K] { return Bound[K]{kind: boundUnbounded} }
+
+func encodeBound[K any](b Bound[K]) ([]byte, error) {
+	w := bsatn.NewWriter(16)
+	w.Tag(b.kind)
+	if b.kind != boundUnbounded {
+		if err := bsatn.Encode(w, b.value); err != nil {
+			return nil, err
+		}
+	}
+	return w.Bytes(), nil
+}
+
+// rangeArgs is a validated, encoded range query.
+type rangeArgs struct {
+	prefix      []byte
+	prefixElems uint16
+	lower       []byte
+	upper       []byte
+}
+
+// buildRange checks that prefix P matches the index's leading columns and R its next
+// column, then encodes the query. P is a struct with one field per leading column that
+// must equal a value, in order (an empty struct for none).
+func buildRange[P, R any](h indexLayout, prefix P, lower, upper Bound[R]) (rangeArgs, error) {
+	pt := reflect.TypeFor[P]()
+	if pt.Kind() != reflect.Struct {
+		return rangeArgs{}, fmt.Errorf("prefix type %s must be a struct with one field per leading column", pt)
+	}
+	pf := bsatn.StructFields(pt)
+	if len(pf)+1 > len(h.index.columns) {
+		return rangeArgs{}, fmt.Errorf("prefix has %d fields but the index has only %d columns, so no column is left to range over", len(pf), len(h.index.columns))
+	}
+	for i, f := range pf {
+		got, err := typeOf(f.Type)
+		if err != nil {
+			return rangeArgs{}, err
+		}
+		if want := h.schema.columns[h.index.columns[i]]; !got.equal(want.typ) {
+			return rangeArgs{}, fmt.Errorf("prefix field %s doesn't match column %q", f.Name, want.name)
+		}
+	}
+	next := h.schema.columns[h.index.columns[len(pf)]]
+	got, err := typeOf(reflect.TypeFor[R]())
+	if err != nil {
+		return rangeArgs{}, err
+	}
+	if !got.equal(next.typ) {
+		return rangeArgs{}, fmt.Errorf("range type %s doesn't match column %q", reflect.TypeFor[R](), next.name)
+	}
+
+	var out rangeArgs
+	out.prefixElems = uint16(len(pf))
+	if out.prefix, err = bsatn.Marshal(prefix); err != nil {
+		return rangeArgs{}, err
+	}
+	if out.lower, err = encodeBound(lower); err != nil {
+		return rangeArgs{}, err
+	}
+	if out.upper, err = encodeBound(upper); err != nil {
+		return rangeArgs{}, err
+	}
+	return out, nil
+}
+
+// indexLayout is what range validation needs to know about an index.
+type indexLayout struct {
+	schema *tableSchema
+	index  *indexSchema
+}
+
+func (h *indexHandle[T, K]) layout() indexLayout {
+	return indexLayout{schema: h.table.schema, index: &h.schema}
+}
+
+func (h *indexHandle[T, K]) scanRange(a rangeArgs) ([]T, error) {
+	id, err := h.indexID()
+	if err != nil {
+		return nil, err
+	}
+	data, err := sys.scanIndexRange(id, a.prefix, a.prefixElems, a.lower, a.upper)
+	if err != nil {
+		return nil, fmt.Errorf("spacetimedb: range scan of index %q: %w", h.schema.name, err)
+	}
+	return h.table.decodeMany(data)
+}
+
+func (h *indexHandle[T, K]) deleteRange(a rangeArgs) (uint32, error) {
+	id, err := h.indexID()
+	if err != nil {
+		return 0, err
+	}
+	n, err := sys.deleteByIndexRange(id, a.prefix, a.prefixElems, a.lower, a.upper)
+	if err != nil {
+		return 0, fmt.Errorf("spacetimedb: range delete on index %q: %w", h.schema.name, err)
+	}
+	return n, nil
+}
+
+// Scan returns the rows whose first columns equal prefix and whose next column lies
+// between lower and upper, in index order. Prefix P is a struct with one field per
+// leading column, and R is the type of the column after them. For an index on
+// (team, rank):
+//
+//	type Team struct{ Team string }
+//	rows, err := bindings.Scan(byTeamRank, Team{"red"}, bindings.Included(uint32(10)), bindings.Unbounded[uint32]())
+//
+// An empty prefix (struct{}{}) ranges over the first column.
+func Scan[P, R, T, K any](idx *Index[T, K], prefix P, lower, upper Bound[R]) ([]T, error) {
+	args, err := buildRange(idx.h.layout(), prefix, lower, upper)
+	if err != nil {
+		return nil, fmt.Errorf("spacetimedb: scan index %q: %w", idx.h.schema.name, err)
+	}
+	return idx.h.scanRange(args)
+}
+
+// DeleteScan removes the rows Scan would return and reports how many.
+func DeleteScan[P, R, T, K any](idx *Index[T, K], prefix P, lower, upper Bound[R]) (uint32, error) {
+	args, err := buildRange(idx.h.layout(), prefix, lower, upper)
+	if err != nil {
+		return 0, fmt.Errorf("spacetimedb: delete scan on index %q: %w", idx.h.schema.name, err)
+	}
+	return idx.h.deleteRange(args)
+}
+
+// Range returns the rows whose key lies between lower and upper, in index order.
+// It is the single-column form of Scan.
+//
+//	adults, err := byAge.Range(bindings.Included(uint8(18)), bindings.Unbounded[uint8]())
+func (i *Index[T, K]) Range(lower, upper Bound[K]) ([]T, error) {
+	return Scan(i, struct{}{}, lower, upper)
+}
+
+// DeleteRange removes the rows Range would return and reports how many.
+func (i *Index[T, K]) DeleteRange(lower, upper Bound[K]) (uint32, error) {
+	return DeleteScan(i, struct{}{}, lower, upper)
 }

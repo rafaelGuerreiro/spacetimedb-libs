@@ -63,6 +63,44 @@ func (c *Connection) CallReducerRaw(ctx context.Context, name string, args []byt
 	}
 }
 
+// ProcedureError is returned when the host fails to run a procedure, for example because it trapped.
+type ProcedureError struct {
+	Procedure string
+	Message   string
+}
+
+// Error implements error.
+func (e *ProcedureError) Error() string {
+	return fmt.Sprintf("sdk: procedure %q failed: %s", e.Procedure, e.Message)
+}
+
+// CallProcedure invokes a procedure and decodes its return value. Args and Ret are
+// structs or other encodable types, matching the bindings.Procedure declaration.
+//
+//	n, err := sdk.CallProcedure[struct{}, uint64](ctx, conn, "count_players", struct{}{})
+//
+// Procedures don't change the client cache by themselves; subscribed tables update as
+// usual when the procedure commits a transaction.
+func CallProcedure[Args, Ret any](ctx context.Context, c *Connection, name string, args Args) (Ret, error) {
+	var zero Ret
+	encoded, err := bsatn.Marshal(args)
+	if err != nil {
+		return zero, fmt.Errorf("sdk: encode arguments of procedure %q: %w", name, err)
+	}
+	msg, err := c.request(ctx, func(id uint32) []byte { return encodeCallProcedure(id, name, encoded) })
+	if err != nil {
+		return zero, fmt.Errorf("sdk: call procedure %q: %w", name, err)
+	}
+	if msg.procedureFailed {
+		return zero, &ProcedureError{Procedure: name, Message: msg.errText}
+	}
+	ret, err := bsatn.Unmarshal[Ret](msg.procedureReturned)
+	if err != nil {
+		return zero, fmt.Errorf("sdk: decode result of procedure %q: %w", name, err)
+	}
+	return ret, nil
+}
+
 // decodeReducerMessage reads the reducer error value. Reducers return string errors,
 // so anything else is shown as raw bytes instead of being dropped.
 func decodeReducerMessage(raw []byte) string {

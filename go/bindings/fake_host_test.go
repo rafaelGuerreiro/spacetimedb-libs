@@ -15,6 +15,8 @@ type fakeHost struct {
 	rows     map[tableID][][]byte
 	nextID   uint64
 	identity [32]byte
+	inTx     bool
+	txLog    []string
 
 	sources map[uint32][]byte
 	sinks   map[uint32][]byte
@@ -127,6 +129,61 @@ func (h *fakeHost) deleteByIndexPoint(index indexID, point []byte) (uint32, erro
 	return uint32(len(found)), nil
 }
 
+// withinBound reports whether id satisfies an encoded Bound<u64>. isLower selects the comparison direction.
+func withinBound(id uint64, encoded []byte, isLower bool) bool {
+	switch encoded[0] {
+	case boundUnbounded:
+		return true
+	case boundIncluded, boundExcluded:
+		v := binary.LittleEndian.Uint64(encoded[1:])
+		inclusive := encoded[0] == boundIncluded
+		switch {
+		case id == v:
+			return inclusive
+		case isLower:
+			return id > v
+		default:
+			return id < v
+		}
+	}
+	panic("bad bound tag")
+}
+
+// rangeRows finds rows by the id index. It supports only an empty prefix.
+func (h *fakeHost) rangeRows(index indexID, prefixElems uint16, lower, upper []byte) []int {
+	if index != 1 || prefixElems != 0 {
+		panic("fake host: ranges are only supported on the id index with an empty prefix")
+	}
+	var found []int
+	for i, row := range h.rows[1] {
+		id := binary.LittleEndian.Uint64(row)
+		if withinBound(id, lower, true) && withinBound(id, upper, false) {
+			found = append(found, i)
+		}
+	}
+	return found
+}
+
+func (h *fakeHost) scanIndexRange(index indexID, _ []byte, prefixElems uint16, lower, upper []byte) ([]byte, error) {
+	var out []byte
+	for _, i := range h.rangeRows(index, prefixElems, lower, upper) {
+		out = append(out, h.rows[1][i]...)
+	}
+	return out, nil
+}
+
+func (h *fakeHost) deleteByIndexRange(index indexID, _ []byte, prefixElems uint16, lower, upper []byte) (uint32, error) {
+	found := h.rangeRows(index, prefixElems, lower, upper)
+	kept := h.rows[1][:0:0]
+	for i, row := range h.rows[1] {
+		if !contains(found, i) {
+			kept = append(kept, row)
+		}
+	}
+	h.rows[1] = kept
+	return uint32(len(found)), nil
+}
+
 func contains(xs []int, x int) bool {
 	for _, v := range xs {
 		if v == x {
@@ -148,6 +205,27 @@ func (h *fakeHost) readSource(source uint32) ([]byte, error) {
 
 func (h *fakeHost) writeSink(sink uint32, data []byte) error {
 	h.sinks[sink] = append(h.sinks[sink], data...)
+	return nil
+}
+
+func (h *fakeHost) startTx() (int64, error) {
+	if h.inTx {
+		return 0, ErrNoSuchRow // stands in for WOULD_BLOCK_TRANSACTION
+	}
+	h.inTx = true
+	h.txLog = append(h.txLog, "start")
+	return 1, nil
+}
+
+func (h *fakeHost) commitTx() error {
+	h.inTx = false
+	h.txLog = append(h.txLog, "commit")
+	return nil
+}
+
+func (h *fakeHost) abortTx() error {
+	h.inTx = false
+	h.txLog = append(h.txLog, "abort")
 	return nil
 }
 

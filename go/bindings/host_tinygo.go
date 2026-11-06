@@ -2,7 +2,11 @@
 
 package bindings
 
-import "unsafe"
+import (
+	"unsafe"
+
+	"github.com/rafaelGuerreiro/spacetimedb-libs/go/bsatn"
+)
 
 // Host imports. The module name encodes the ABI version, see spacetimedb-bindings-sys.
 // Every function returns 0 or an errno unless noted.
@@ -43,6 +47,21 @@ func rawIdentity(out *byte)
 //go:wasmimport spacetime_10.0 console_log
 func rawConsoleLog(level uint32, target *byte, targetLen uint32, file *byte, fileLen uint32, line uint32, msg *byte, msgLen uint32)
 
+//go:wasmimport spacetime_10.0 datastore_index_scan_range_bsatn
+func rawIndexScanRange(index uint32, prefix *byte, prefixLen, prefixElems uint32, lower *byte, lowerLen uint32, upper *byte, upperLen uint32, out *uint32) uint32
+
+//go:wasmimport spacetime_10.0 datastore_delete_by_index_scan_range_bsatn
+func rawDeleteByIndexRange(index uint32, prefix *byte, prefixLen, prefixElems uint32, lower *byte, lowerLen uint32, upper *byte, upperLen uint32, out *uint32) uint32
+
+//go:wasmimport spacetime_10.3 procedure_start_mut_tx
+func rawStartTx(out *int64) uint32
+
+//go:wasmimport spacetime_10.3 procedure_commit_mut_tx
+func rawCommitTx() uint32
+
+//go:wasmimport spacetime_10.3 procedure_abort_mut_tx
+func rawAbortTx() uint32
+
 //go:wasmimport spacetime_10.4 datastore_index_scan_point_bsatn
 func rawIndexScanPoint(index uint32, point *byte, pointLen uint32, out *uint32) uint32
 
@@ -60,6 +79,21 @@ func exportDescribeModule(sink uint32) { describe(sink) }
 //go:wasmexport __call_reducer__
 func exportCallReducer(id uint32, s0, s1, s2, s3, c0, c1, timestamp uint64, args, errSink uint32) int32 {
 	return callReducer(id, [4]uint64{s0, s1, s2, s3}, c0, c1, timestamp, args, errSink)
+}
+
+//go:wasmexport __call_procedure__
+func exportCallProcedure(id uint32, s0, s1, s2, s3, c0, c1, timestamp uint64, args, resultSink uint32) int32 {
+	return callProcedure(id, [4]uint64{s0, s1, s2, s3}, c0, c1, timestamp, args, resultSink)
+}
+
+//go:wasmexport __call_view__
+func exportCallView(id uint32, s0, s1, s2, s3 uint64, args, sink uint32) int32 {
+	return callView(registry.views, id, senderIdentity([4]uint64{s0, s1, s2, s3}), args, sink)
+}
+
+//go:wasmexport __call_view_anon__
+func exportCallViewAnon(id uint32, args, sink uint32) int32 {
+	return callView(registry.anonViews, id, bsatn.Identity{}, args, sink)
 }
 
 type wasmHost struct{}
@@ -143,6 +177,26 @@ func (wasmHost) deleteByIndexPoint(index indexID, point []byte) (uint32, error) 
 	return deleted, nil
 }
 
+func (wasmHost) scanIndexRange(index indexID, prefix []byte, prefixElems uint16, lower, upper []byte) ([]byte, error) {
+	var iter uint32
+	err := errnoOf(rawIndexScanRange(uint32(index), first(prefix), uint32(len(prefix)), uint32(prefixElems),
+		first(lower), uint32(len(lower)), first(upper), uint32(len(upper)), &iter))
+	if err != nil {
+		return nil, err
+	}
+	return drainRowIter(iter)
+}
+
+func (wasmHost) deleteByIndexRange(index indexID, prefix []byte, prefixElems uint16, lower, upper []byte) (uint32, error) {
+	var deleted uint32
+	err := errnoOf(rawDeleteByIndexRange(uint32(index), first(prefix), uint32(len(prefix)), uint32(prefixElems),
+		first(lower), uint32(len(lower)), first(upper), uint32(len(upper)), &deleted))
+	if err != nil {
+		return 0, err
+	}
+	return deleted, nil
+}
+
 const (
 	statusExhausted = -1
 	statusOK        = 0
@@ -202,6 +256,17 @@ func (wasmHost) writeSink(sink uint32, data []byte) error {
 	}
 	return nil
 }
+
+func (wasmHost) startTx() (int64, error) {
+	var ts int64
+	if err := errnoOf(rawStartTx(&ts)); err != nil {
+		return 0, err
+	}
+	return ts, nil
+}
+
+func (wasmHost) commitTx() error { return errnoOf(rawCommitTx()) }
+func (wasmHost) abortTx() error  { return errnoOf(rawAbortTx()) }
 
 func (wasmHost) moduleIdentity() [32]byte {
 	var id [32]byte

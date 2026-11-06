@@ -15,7 +15,8 @@ import (
 //	[N]byte                                 N raw bytes, as Identity, ConnectionID, U256 and I256 use
 //	ScheduleAt                              the ScheduleAt sum
 //
-// Sum types, maps and interfaces have no mapping.
+// Sum types registered with RegisterSum or RegisterEnum map to SATS sums. Maps, channels and
+// unregistered interfaces have no mapping. Recursive types are rejected.
 
 var (
 	scheduleAtType = reflect.TypeFor[ScheduleAt]()
@@ -63,14 +64,21 @@ func Unmarshal[T any](data []byte) (T, error) {
 
 // CheckType reports whether values of type t can be encoded, so declarations fail
 // when the program starts instead of when the first row arrives.
-func CheckType(t reflect.Type) error {
+func CheckType(t reflect.Type) error { return checkType(t, map[reflect.Type]bool{}) }
+
+// checkType tracks the struct and sum types being checked, to reject recursion: SATS
+// needs named references for that, which this mapping doesn't produce.
+func checkType(t reflect.Type, visiting map[reflect.Type]bool) error {
+	if info, ok := LookupSum(t); ok {
+		return checkSum(t, info, visiting)
+	}
 	switch t.Kind() {
 	case reflect.Bool, reflect.String, reflect.Float32, reflect.Float64,
 		reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
 		reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
 		return nil
 	case reflect.Slice, reflect.Pointer:
-		return CheckType(t.Elem())
+		return checkType(t.Elem(), visiting)
 	case reflect.Array:
 		if t.Elem() != byteType {
 			return fmt.Errorf("bsatn: unsupported array type %s: only [N]byte is supported", t)
@@ -80,12 +88,19 @@ func CheckType(t reflect.Type) error {
 		if t == scheduleAtType {
 			return nil
 		}
+		if visiting[t] {
+			return fmt.Errorf("bsatn: recursive type %s is not supported", t)
+		}
+		visiting[t] = true
+		defer delete(visiting, t)
 		for _, f := range StructFields(t) {
-			if err := CheckType(f.Type); err != nil {
+			if err := checkType(f.Type, visiting); err != nil {
 				return fmt.Errorf("field %s.%s: %w", t, f.Name, err)
 			}
 		}
 		return nil
+	case reflect.Interface:
+		return fmt.Errorf("bsatn: interface type %s is not registered: call bsatn.RegisterSum before declaring tables that use it", t)
 	case reflect.Int, reflect.Uint, reflect.Uintptr:
 		return fmt.Errorf("bsatn: unsupported type %s: its size depends on the platform, use a sized integer", t)
 	default:
@@ -93,9 +108,29 @@ func CheckType(t reflect.Type) error {
 	}
 }
 
+func checkSum(t reflect.Type, info SumInfo, visiting map[reflect.Type]bool) error {
+	if info.IsEnum {
+		return nil
+	}
+	if visiting[t] {
+		return fmt.Errorf("bsatn: recursive type %s is not supported", t)
+	}
+	visiting[t] = true
+	defer delete(visiting, t)
+	for _, variant := range info.Variants {
+		if err := checkType(variant.Type, visiting); err != nil {
+			return fmt.Errorf("variant %s of %s: %w", variant.Name, t, err)
+		}
+	}
+	return nil
+}
+
 // EncodeValue appends v to w.
 func EncodeValue(w *Writer, v reflect.Value) error {
 	t := v.Type()
+	if info, ok := LookupSum(t); ok {
+		return encodeSum(w, v, info)
+	}
 	switch t.Kind() {
 	case reflect.Bool:
 		w.Bool(v.Bool())
@@ -182,6 +217,12 @@ func encodeStruct(w *Writer, v reflect.Value) error {
 // on r and returned.
 func DecodeValue(r *Reader, v reflect.Value) error {
 	t := v.Type()
+	if info, ok := LookupSum(t); ok {
+		if err := decodeSum(r, v, info); err != nil {
+			return err
+		}
+		return r.Err()
+	}
 	switch t.Kind() {
 	case reflect.Bool:
 		v.SetBool(r.Bool())

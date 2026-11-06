@@ -110,7 +110,11 @@ func NewTable[T any](name string, opts ...TableOption) *Table[T] {
 	if schema.autoInc >= 0 {
 		t.autoIncField = schema.autoInc
 	}
-	schema.typeRef = uint32(len(registry.tables))
+	ref, err := namedRef(reflect.TypeFor[T]())
+	if err != nil {
+		panic(fmt.Sprintf("spacetimedb: table %q: %s", name, err))
+	}
+	schema.typeRef = ref
 	registry.tables = append(registry.tables, schema)
 	return t
 }

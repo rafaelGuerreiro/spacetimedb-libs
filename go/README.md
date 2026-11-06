@@ -62,7 +62,8 @@ tinygo build -target=wasm-unknown -gc=conservative -o players.wasm .
 spacetime publish --bin-path players.wasm players
 ```
 
-A complete module, with lookups, update, delete, lifecycle reducers and a scheduled table, is in
+A complete module, with lookups, ranges, update, delete, an enum and a sum type, views, a procedure, lifecycle
+reducers and a scheduled table, is in
 [`bindings/examples/players`](bindings/examples/players).
 
 ### Struct tags
@@ -84,8 +85,99 @@ Multi-column indexes are table options: `bindings.WithIndex("team", "score")` an
 
 `bool`, `int8`-`int64`, `uint8`-`uint64`, `float32`, `float64`, `string`, slices, structs, and pointers for
 options (`*string` is `Option<String>`). Also `bsatn.Identity`, `ConnectionID`, `Timestamp`, `TimeDuration`,
-`ScheduleAt`, `U128`, `I128`, `U256` and `I256`. `int` and `uint` are rejected because their size varies.
+`ScheduleAt`, `U128`, `I128`, `U256` and `I256`, and enums and sums (below). `int` and `uint` are rejected because
+their size varies. Recursive types are rejected.
 An unsupported type panics when the table or reducer is declared, so the module can't publish by mistake.
+
+SpacetimeDB requires every struct, enum and sum to be a named type, so a struct used as a column, a nested field or
+a view's rows must be a named Go type. Two different Go types with the same name conflict: rename one.
+
+### Enums and sum types
+
+Go has no tagged unions, so they are declared once with `bsatn.RegisterEnum` and `bsatn.RegisterSum`. An enum is an
+integer type, and a sum is an interface with one struct type per variant:
+
+```go
+type Status uint8
+
+const (
+	Online Status = iota
+	Away
+)
+
+type Content interface{ isContent() }
+type Text struct{ Body string }
+type Emoji struct{ Code uint32 }
+
+func (Text) isContent()  {}
+func (Emoji) isContent() {}
+
+var (
+	_ = bsatn.RegisterEnum[Status]("Online", "Away")
+	_ = bsatn.RegisterSum[Content](bsatn.Variant[Text]("Text"), bsatn.Variant[Emoji]("Emoji"))
+)
+```
+
+A variant's tag is its position, so keep the order stable. Register before the tables and reducers that use the
+type: package-level variables initialize in source order within a file. The client registers the same types.
+
+### Index scans and ranges
+
+`Unique[K]` and `BTree[K]` handles filter by an exact key. Both also scan ranges, in index order, using
+`Included`, `Excluded` and `Unbounded` bounds:
+
+```go
+byRank := bindings.BTree[uint32](players, "rank")
+top, err := byRank.Range(bindings.Included(uint32(90)), bindings.Unbounded[uint32]())
+n, err := byRank.DeleteRange(bindings.Unbounded[uint32](), bindings.Excluded(uint32(10)))
+```
+
+For a multi-column index, `bindings.Scan` fixes the leading columns with a prefix struct and ranges over the next one:
+
+```go
+type Team struct{ Team string }
+rows, err := bindings.Scan(byTeamRank, Team{"red"}, bindings.Included(uint32(10)), bindings.Unbounded[uint32]())
+```
+
+`bindings.DeleteScan` deletes what `Scan` would return. Key, prefix and range types are checked against the columns.
+
+### Views
+
+A view is a read-only query that clients subscribe to like a table (`SELECT * FROM my_players`). The row type is a
+table's row struct or any named struct.
+
+```go
+bindings.View("my_players", func(ctx *bindings.ViewContext, _ struct{}) ([]Player, error) {
+	return playersByOwner.Filter(ctx.Sender) // computed per caller
+})
+
+bindings.AnonymousView("top_players", func(_ *bindings.AnonymousViewContext, _ struct{}) ([]Player, error) {
+	return byRank.Range(bindings.Included(uint32(90)), bindings.Unbounded[uint32]())
+})
+```
+
+`bindings.OptionalView` returns at most one row. A view that returns an error traps, because the host has no way to
+report one; the error is written to the module log first. Views are public. Views can take arguments (an `Args`
+struct); query one with `SELECT * FROM my_view(1, 2)`. In my tests on SpacetimeDB 2.14.1, a one-off query of a view
+with arguments over the websocket returned no rows until the same view had been queried once over HTTP SQL, while
+subscriptions to views without arguments worked at once. That looks like host behavior, so test the access path you
+plan to use.
+
+### Procedures
+
+A procedure returns a value and isn't wrapped in a transaction: open one with `ctx.WithTx`, which commits when the
+callback returns nil and aborts on an error.
+
+```go
+bindings.Procedure("count_players", func(ctx *bindings.ProcedureContext, _ struct{}) (uint64, error) {
+	var n uint64
+	err := ctx.WithTx(func() (err error) { n, err = players.Count(); return err })
+	return n, err
+})
+```
+
+A procedure that returns an error traps (and logs the error), because the host expects a value of the return type.
+To report failures to the caller, put them in the return value. There is no HTTP client or sleep yet.
 
 ### Scheduled tables
 
@@ -118,8 +210,8 @@ func init() {
 
 ### Not supported yet
 
-Sum types and enums, index range scans, procedures, views, HTTP handlers, row-level security and event tables.
-Types are inline rather than named. `ReducerContext` has no random number generator yet.
+HTTP handlers and outgoing HTTP requests from procedures, row-level security, event tables, private views,
+index scans on non-BTree indexes, and view primary keys. `ReducerContext` has no random number generator yet.
 
 ## Use the client
 
@@ -145,7 +237,11 @@ _, err = conn.Subscribe(ctx, "SELECT * FROM player")
 
 err = sdk.CallReducer(ctx, conn, "add_player", AddPlayer{Name: "alice"}) // *sdk.ReducerError if it fails
 found, err := sdk.Query[Player](ctx, conn, "player", "SELECT * FROM player WHERE name = 'alice'")
+count, err := sdk.CallProcedure[struct{}, uint64](ctx, conn, "count_players", struct{}{})
 ```
+
+Enums, sums and views work too: register the same enum and sum types the module uses, in the same order, then
+`sdk.NewTable` the view's name and subscribe to `SELECT * FROM <view>`.
 
 - Create tables with `sdk.NewTable` **before** `Subscribe`, so no event is missed.
 - Callbacks run on one goroutine, in server order. They may call `Connection` methods.
@@ -153,8 +249,7 @@ found, err := sdk.Query[Player](ctx, conn, "player", "SELECT * FROM player WHERE
 - A row that fails to decode ends the connection (`Done` closes, `Err` explains), because it means your row type
   no longer matches the server schema.
 - The SDK asks the server not to compress messages. gzip is decoded if sent; brotli is not supported.
-- Not yet: reconnecting, procedures, update callbacks (an update is a delete plus an insert), and
-  `SubscribeBatch`.
+- Not yet: reconnecting, update callbacks (an update is a delete plus an insert), and `SubscribeBatch`.
 
 [`sdk/examples/players`](sdk/examples/players) is a runnable client for the sample module.
 

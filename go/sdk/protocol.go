@@ -15,10 +15,11 @@ import (
 const (
 	subprotocol = "v2.bsatn.spacetimedb"
 
-	clientSubscribe   = 0
-	clientUnsubscribe = 1
-	clientOneOffQuery = 2
-	clientCallReducer = 3
+	clientSubscribe     = 0
+	clientUnsubscribe   = 1
+	clientOneOffQuery   = 2
+	clientCallReducer   = 3
+	clientCallProcedure = 4
 
 	serverInitialConnection  = 0
 	serverSubscribeApplied   = 1
@@ -27,10 +28,14 @@ const (
 	serverTransactionUpdate  = 4
 	serverOneOffQueryResult  = 5
 	serverReducerResult      = 6
+	serverProcedureResult    = 7
 
 	compressionNone   = 0
 	compressionBrotli = 1
 	compressionGzip   = 2
+
+	procedureReturned      = 0
+	procedureInternalError = 1
 
 	reducerOutcomeOk            = 0
 	reducerOutcomeOkEmpty       = 1
@@ -101,6 +106,10 @@ type serverMessage struct {
 	updates []tableUpdate   // TransactionUpdate, or the update inside ReducerResult
 	errText string          // SubscriptionError, OneOffQueryResult error, internal reducer error
 	reducer *reducerOutcome // ReducerResult
+
+	// ProcedureResult: the BSATN return value, or errText for an internal error.
+	procedureReturned []byte
+	procedureFailed   bool
 }
 
 type reducerOutcome struct {
@@ -146,6 +155,8 @@ func decodeServerMessage(raw []byte) (serverMessage, error) {
 		msg.requestID, msg.hasRequestID = r.U32(), true
 		_ = r.Timestamp()
 		msg.reducer = readReducerOutcome(r, &msg)
+	case serverProcedureResult:
+		readProcedureResult(r, &msg)
 	default:
 		return serverMessage{}, fmt.Errorf("sdk: unsupported server message tag %d", msg.tag)
 	}
@@ -154,6 +165,22 @@ func decodeServerMessage(raw []byte) (serverMessage, error) {
 		return serverMessage{}, fmt.Errorf("sdk: decode server message (tag %d): %w", msg.tag, err)
 	}
 	return msg, nil
+}
+
+// readProcedureResult reads a ProcedureResult, whose request id comes last.
+func readProcedureResult(r *bsatn.Reader, msg *serverMessage) {
+	switch tag := r.Tag(); tag {
+	case procedureReturned:
+		msg.procedureReturned = copyBytes(r.ByteSlice())
+	case procedureInternalError:
+		msg.procedureFailed = true
+		msg.errText = r.String()
+	default:
+		r.Fail(fmt.Errorf("invalid procedure status tag %d", tag))
+	}
+	_ = r.Timestamp()
+	_ = r.TimeDuration()
+	msg.requestID, msg.hasRequestID = r.U32(), true
 }
 
 func readOneOffResult(r *bsatn.Reader, msg *serverMessage) {
@@ -319,6 +346,16 @@ func encodeCallReducer(requestID uint32, reducer string, args []byte) []byte {
 	w.U32(requestID)
 	w.U8(0) // CallReducerFlags::Default
 	w.String(reducer)
+	w.ByteSlice(args)
+	return w.Bytes()
+}
+
+func encodeCallProcedure(requestID uint32, procedure string, args []byte) []byte {
+	w := bsatn.NewWriter(32 + len(args))
+	w.Tag(clientCallProcedure)
+	w.U32(requestID)
+	w.U8(0) // CallProcedureFlags::Default
+	w.String(procedure)
 	w.ByteSlice(args)
 	return w.Bytes()
 }

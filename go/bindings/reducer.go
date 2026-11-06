@@ -114,7 +114,7 @@ func paramsOf(t reflect.Type) ([]algField, error) {
 	if t.Kind() != reflect.Struct {
 		return nil, fmt.Errorf("argument type %s must be a struct", t)
 	}
-	product, err := structType(t)
+	product, err := productOf(t)
 	if err != nil {
 		return nil, err
 	}

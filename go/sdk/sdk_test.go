@@ -703,3 +703,115 @@ func TestNewTableRejectsUnsupportedRowType(t *testing.T) {
 		t.Fatal("expected an error for a map column")
 	}
 }
+
+func procedureResult(requestID uint32, returned []byte) []byte {
+	w := bsatn.NewWriter(32)
+	w.Tag(serverProcedureResult)
+	w.Tag(procedureReturned)
+	w.ByteSlice(returned)
+	w.Timestamp(0)
+	w.TimeDuration(0)
+	w.U32(requestID) // the request id comes last in ProcedureResult
+	return w.Bytes()
+}
+
+func procedureFailure(requestID uint32, message string) []byte {
+	w := bsatn.NewWriter(32)
+	w.Tag(serverProcedureResult)
+	w.Tag(procedureInternalError)
+	w.String(message)
+	w.Timestamp(0)
+	w.TimeDuration(0)
+	w.U32(requestID)
+	return w.Bytes()
+}
+
+type countArgs struct{ Min uint64 }
+
+func TestCallProcedureEncodesArgumentsAndDecodesResult(t *testing.T) {
+	srv, _ := startServer(t, func(s *serverConn) {
+		tag, id, r := s.recv()
+		if tag != clientCallProcedure {
+			t.Errorf("tag = %d, want CallProcedure", tag)
+		}
+		r.U8() // flags
+		if name := r.String(); name != "count_players" {
+			t.Errorf("procedure = %q", name)
+		}
+		args, err := bsatn.Unmarshal[countArgs](r.ByteSlice())
+		if err != nil || args.Min != 5 {
+			t.Errorf("args = %+v, %v", args, err)
+		}
+		s.send(procedureResult(id, []byte{9, 0, 0, 0, 0, 0, 0, 0}))
+		s.waitClose()
+	})
+	conn := connect(t, srv, "")
+	got, err := CallProcedure[countArgs, uint64](context.Background(), conn, "count_players", countArgs{Min: 5})
+	if err != nil || got != 9 {
+		t.Fatalf("got %d, %v; want 9", got, err)
+	}
+}
+
+func TestCallProcedureReportsInternalErrorsAndBadResults(t *testing.T) {
+	srv, _ := startServer(t, func(s *serverConn) {
+		_, id, _ := s.recv()
+		s.send(procedureFailure(id, "module trapped"))
+		_, id, _ = s.recv()
+		s.send(procedureResult(id, []byte{1})) // too short for a u64
+		s.waitClose()
+	})
+	conn := connect(t, srv, "")
+
+	_, err := CallProcedure[struct{}, uint64](context.Background(), conn, "p", struct{}{})
+	var perr *ProcedureError
+	if !errors.As(err, &perr) || perr.Message != "module trapped" || perr.Procedure != "p" {
+		t.Fatalf("err = %v, want a ProcedureError", err)
+	}
+	if _, err := CallProcedure[struct{}, uint64](context.Background(), conn, "p", struct{}{}); err == nil {
+		t.Fatal("a result that doesn't match Ret must fail to decode")
+	}
+}
+
+type mood uint8
+
+type note interface{ isNote() }
+type shout struct{ Text string }
+type whisper struct{ Text string }
+
+func (shout) isNote()   {}
+func (whisper) isNote() {}
+
+var (
+	_ = bsatn.RegisterEnum[mood]("Calm", "Angry")
+	_ = bsatn.RegisterSum[note](bsatn.Variant[shout]("Shout"), bsatn.Variant[whisper]("Whisper"))
+)
+
+type moodNote struct {
+	ID   uint64
+	Mood mood
+	Note note
+}
+
+func TestTableDecodesEnumsAndSumsFromServer(t *testing.T) {
+	row, err := bsatn.Marshal(moodNote{ID: 1, Mood: 1, Note: whisper{Text: "psst"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, _ := startServer(t, func(s *serverConn) {
+		_, id, r := s.recv()
+		s.send(subscribeApplied(id, r.U32(), "note", row))
+		s.waitClose()
+	})
+	conn := connect(t, srv, "")
+	notes, err := NewTable[moodNote](conn, "note")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Subscribe(context.Background(), "SELECT * FROM note"); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := notes.All()
+	if err != nil || len(rows) != 1 || rows[0].Mood != 1 || rows[0].Note != (whisper{Text: "psst"}) {
+		t.Fatalf("rows = %+v, %v", rows, err)
+	}
+}
