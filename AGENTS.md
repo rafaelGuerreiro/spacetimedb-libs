@@ -37,9 +37,9 @@ Run fmt, the tests and the wasm check after every change. Never run `cargo publi
 ## Tables and reducers
 
 - Table names start with `stdb_` to avoid conflicts with the app's tables.
-- After the prefix comes the visibility scope: `pub` (everyone can see), `own` (only owners can see), `priv` (only
-  the server can see).
-- Names end with a version number, for example `stdb_priv_deferred_signal_v1`.
+- After the prefix come the module (the crate's system) and the table name: `stdb_<module>_<table>_v<N>`, for example
+  `stdb_deferred_signal_v1`. The row struct is `Stdb<Module><Table>V<N>`, for example `StdbDeferredSignalV1`.
+- Tables are private by default. Add `public` only when clients must read the table. Visibility is not part of the name.
 - Always set an explicit `name = "..."` on `#[table]` and `#[reducer]`. SpacetimeDB 2.x converts names by default
   (`foo_v1` becomes `foo_v_1`).
 - Scheduled reducers also call `ctx.require_private_access()?` from `stdb-validate`.

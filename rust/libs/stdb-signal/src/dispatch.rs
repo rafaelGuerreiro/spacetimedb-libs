@@ -1,4 +1,4 @@
-use crate::{DeferredSignal, Signal, StdbPrivDeferredSignalV1};
+use crate::{DeferredSignal, Signal, StdbDeferredSignalV1};
 use spacetimedb::{ReducerContext, sats::bsatn};
 use stdb_error::{DbResult, ResultExt};
 
@@ -11,7 +11,7 @@ pub enum Dispatch<'a> {
     /// Emitted with `emit` / `emit_and_forget`, running in the emitter's transaction.
     Emitted(&'a dyn Signal),
     /// Emitted with `defer`, running in its own transaction.
-    Deferred(&'a StdbPrivDeferredSignalV1),
+    Deferred(&'a StdbDeferredSignalV1),
 }
 
 impl Dispatch<'_> {
@@ -96,8 +96,8 @@ mod tests {
         const NAME: &'static str = "test.cleanup.v1";
     }
 
-    fn job(name: &str, payload: Vec<u8>) -> StdbPrivDeferredSignalV1 {
-        StdbPrivDeferredSignalV1 {
+    fn job(name: &str, payload: Vec<u8>) -> StdbDeferredSignalV1 {
+        StdbDeferredSignalV1 {
             job_id: 7,
             scheduled_at: ScheduleAt::Time(Timestamp::UNIX_EPOCH),
             name: name.to_string(),
