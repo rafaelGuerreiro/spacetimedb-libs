@@ -6,8 +6,8 @@
 system, and a module adds only the crates it needs.
 
 - `rust/` is a Cargo workspace. Every crate lives in `rust/libs/<crate>`.
-- Crates: `stdb-error`, `stdb-uuid`, `stdb-validate`, `stdb-dice`, `stdb-duration`, `stdb-signal`. `stdb-match` and
-  `stdb-inventory` are placeholders.
+- Crates: `stdb-error`, `stdb-uuid`, `stdb-validate`, `stdb-dice`, `stdb-duration`, `stdb-signal`, `stdb-decision`.
+  `stdb-match` and `stdb-inventory` are placeholders.
 - All crates share one version from `[workspace.package]` in `rust/Cargo.toml`.
 
 ## Commands
@@ -16,9 +16,9 @@ Run all commands from `rust/`.
 
 ```bash
 cargo +nightly fmt                                        # format (rustfmt.toml uses nightly options)
-cargo test --workspace                                    # native unit tests
-cargo check --workspace --target wasm32-unknown-unknown   # the target SpacetimeDB modules build for
-cargo clippy --workspace --all-targets
+cargo test --workspace --all-features                     # native unit tests (all-features covers opt-in features)
+cargo check --workspace --all-features --target wasm32-unknown-unknown  # the target SpacetimeDB modules build for
+cargo clippy --workspace --all-targets --all-features
 cargo package --workspace --no-verify --allow-dirty       # packaging dry run
 ```
 
