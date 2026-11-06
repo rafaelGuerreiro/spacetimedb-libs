@@ -25,7 +25,7 @@ def _define_user() -> type:
 def test_describe_reports_keys_and_indexes(host: FakeHost) -> None:
     _define_user()
 
-    (described,), _ = _registry.describe()
+    (described,), _, _ = _registry.describe()
 
     assert described["primary_key"] == "id"
     assert described["auto_inc"] == ["id"]

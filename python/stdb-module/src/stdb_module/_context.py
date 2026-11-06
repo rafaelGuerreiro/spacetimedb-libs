@@ -120,6 +120,57 @@ class TableHandle(Generic[Row]):
         return bool(_host.backend().delete_row(self._table.name, row._values()))  # type: ignore[attr-defined]
 
 
+class ReadOnlyUniqueIndex(Generic[Row]):
+    """Look up the one row with a given key."""
+
+    def __init__(self, table: Any, index: Any) -> None:
+        self._inner = UniqueIndex[Row](table, index)
+
+    def find(self, *key: Any) -> "Row | None":
+        return self._inner.find(*key)
+
+
+class ReadOnlyBTreeIndex(Generic[Row]):
+    """All rows that match a key."""
+
+    def __init__(self, table: Any, index: Any) -> None:
+        self._inner = BTreeIndex[Row](table, index)
+
+    def filter(self, *key: Any) -> list[Row]:
+        return self._inner.filter(*key)
+
+
+class ReadOnlyTableHandle(Generic[Row]):
+    """Read rows of one table, for views. Views cannot write."""
+
+    def __init__(self, table: Any) -> None:
+        self._table = table
+        for index in table.indexes:
+            setattr(self, index.accessor, (ReadOnlyUniqueIndex if index.unique else ReadOnlyBTreeIndex)(table, index))
+
+    if False:
+
+        def __getattr__(self, name: str) -> Any: ...
+
+    def iter(self) -> list[Row]:
+        return [self._table.cls._from_values(values) for values in _host.backend().scan(self._table.name)]
+
+    def count(self) -> int:
+        return int(_host.backend().count(self._table.name))
+
+
+class ReadOnlyDb:
+    """Like `Db`, but only for reading."""
+
+    def __init__(self, tables: Any) -> None:
+        for table in tables:
+            setattr(self, table.name, ReadOnlyTableHandle(table))
+
+    if False:
+
+        def __getattr__(self, name: str) -> ReadOnlyTableHandle[Any]: ...
+
+
 class Db:
     """One attribute per table, named after the table. Look-ups are dynamic, so rows are not typed."""
 
@@ -145,3 +196,18 @@ class ReducerContext:
     def module_identity(self) -> Identity:
         """The identity of this database. It is the sender of scheduled reducer calls."""
         return Identity(_host.backend().module_identity())
+
+
+class ViewContext:
+    """What a view receives: who is asking, and read-only access to the tables."""
+
+    def __init__(self, tables: Any, sender: bytes) -> None:
+        self.sender = Identity(sender)
+        self.db = ReadOnlyDb(tables)
+
+
+class AnonymousViewContext:
+    """What an anonymous view receives. It does not know who is asking, so its result is shared by everyone."""
+
+    def __init__(self, tables: Any) -> None:
+        self.db = ReadOnlyDb(tables)

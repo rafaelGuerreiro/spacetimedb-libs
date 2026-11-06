@@ -2,10 +2,12 @@ import json
 import re
 
 from stdb_module import (
+    AnonymousViewContext,
     Identity,
     ReducerContext,
     ScheduleAt,
     TimeDuration,
+    ViewContext,
     column,
     index,
     log,
@@ -13,6 +15,7 @@ from stdb_module import (
     table,
     u32,
     u64,
+    view,
 )
 
 
@@ -148,3 +151,13 @@ def drop_item(ctx: ReducerContext, sku: str) -> None:
 def stdlib_demo(ctx: ReducerContext, text: str) -> None:
     words = re.findall(r"[a-z]+", text.lower())
     print(json.dumps({"words": words, "count": len(words)}, sort_keys=True))
+
+
+@view(anonymous=True)
+def stocked_items(ctx: AnonymousViewContext) -> list[Item]:
+    return [item for item in ctx.db.item.iter() if item.qty > 0]
+
+
+@view
+def my_visit(ctx: ViewContext) -> Visit | None:
+    return ctx.db.visit.who.find(ctx.sender)

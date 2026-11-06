@@ -2,7 +2,7 @@
 
 from stdb_module._codec import _row_classes, from_raw, to_raw
 from stdb_module._compat import Any, Callable, TypeVar, dataclass_transform, overload
-from stdb_module._context import ReducerContext
+from stdb_module._context import AnonymousViewContext, ReducerContext, ViewContext
 from stdb_module._types import Descriptor, describe_type
 
 Cls = TypeVar("Cls")
@@ -48,14 +48,25 @@ class _Reducer:
         self.lifecycle = lifecycle
 
 
+class _View:
+    def __init__(self, name: str, fn: Any, params: list[tuple[str, Descriptor]], returns: Descriptor, anonymous: bool) -> None:
+        self.name = name
+        self.fn = fn
+        self.params = params
+        self.returns = returns
+        self.anonymous = anonymous
+
+
 _tables: list[_Table] = []
 _reducers: list[_Reducer] = []
+_views: list[_View] = []
 
 
 def _reset() -> None:
     """Forget everything registered. For tests only."""
     del _tables[:]
     del _reducers[:]
+    del _views[:]
     _row_classes.clear()
 
 
@@ -254,6 +265,43 @@ def reducer(fn: Any = None, *, name: str | None = None, lifecycle: str | None = 
     return lambda target: _register_reducer(target, name, lifecycle)
 
 
+def _register_view(fn: Any, name: str | None, anonymous: bool) -> Any:
+    view_name = name or fn.__name__
+    if any(existing.name == view_name for existing in _views):
+        raise ValueError(f"view {view_name!r} is already registered")
+    code = fn.__code__
+    if code.co_argcount < 1:
+        raise TypeError(f"view {view_name!r} must take a ViewContext as its first parameter")
+    annotations = fn.__annotations__
+    params = []
+    for param in code.co_varnames[1 : code.co_argcount]:
+        if param not in annotations:
+            raise TypeError(f"view {view_name!r}: parameter {param!r} needs a type annotation")
+        params.append((param, describe_type(annotations[param], f"view {view_name!r} parameter {param!r}")))
+    if "return" not in annotations:
+        raise TypeError(f"view {view_name!r} needs a return annotation: list[Row] or Row | None, where Row is a table class")
+    returns = describe_type(annotations["return"], f"view {view_name!r} return type")
+    if not (isinstance(returns, tuple) and returns[0] in ("array", "option") and returns[1][0] == "row"):
+        raise TypeError(f"view {view_name!r} must return list[Row] or Row | None, where Row is a table class")
+    _views.append(_View(view_name, fn, params, returns, anonymous))
+    return fn
+
+
+@overload
+def view(fn: Fn) -> Fn: ...
+@overload
+def view(*, name: str | None = None, anonymous: bool = False) -> "Callable[[Fn], Fn]": ...
+def view(fn: Any = None, *, name: str | None = None, anonymous: bool = False) -> Any:
+    """Register a function as a view: a read-only query that clients can subscribe to.
+
+    The first parameter is a `ViewContext` (or an `AnonymousViewContext` with `anonymous=True`). Return
+    `list[Row]` or `Row | None`, where `Row` is a table class. Views are public.
+    """
+    if fn is not None:
+        return _register_view(fn, name, anonymous)
+    return lambda target: _register_view(target, name, anonymous)
+
+
 def _check_schedules() -> None:
     for t in _tables:
         if t.schedule is None:
@@ -268,7 +316,7 @@ def _check_schedules() -> None:
             )
 
 
-def describe() -> tuple[list[Any], list[Any]]:
+def describe() -> tuple[list[Any], list[Any], list[Any]]:
     """The schema in the form the runtime reads: plain dicts, tuples and lists."""
     _check_schedules()
     tables = [
@@ -284,7 +332,17 @@ def describe() -> tuple[list[Any], list[Any]]:
         for t in _tables
     ]
     reducers = [(r.name, list(r.params), r.lifecycle) for r in _reducers]
-    return tables, reducers
+    return tables, reducers, _described_views()
+
+
+def _described_views() -> list[Any]:
+    """Views as `(name, params, returns, anonymous, index)`. The index counts separately for each kind."""
+    counters = {False: 0, True: 0}
+    described = []
+    for v in _views:
+        described.append((v.name, list(v.params), v.returns, v.anonymous, counters[v.anonymous]))
+        counters[v.anonymous] += 1
+    return described
 
 
 def call_reducer(
@@ -297,3 +355,20 @@ def call_reducer(
         raise PermissionError(f"reducer {reducer_def.name!r} is scheduled and can only be run by the database itself")
     values = [from_raw(desc, value) for (_, desc), value in zip(reducer_def.params, args, strict=True)]
     reducer_def.fn(ctx, *values)
+
+
+def call_view(view_id: int, anonymous: bool, sender: bytes | None, args: tuple[Any, ...]) -> list[tuple[Any, ...]]:
+    """Run a view and return its rows as raw tuples. `view_id` counts within caller-specific or anonymous views."""
+    view_def = [v for v in _views if v.anonymous == anonymous][view_id]
+    values = [from_raw(desc, value) for (_, desc), value in zip(view_def.params, args, strict=True)]
+    if anonymous:
+        result = view_def.fn(AnonymousViewContext(_tables), *values)
+    else:
+        assert sender is not None
+        result = view_def.fn(ViewContext(_tables, sender), *values)
+    rows = [] if result is None else (result if view_def.returns[0] == "array" else [result])
+    row_class = _row_classes[view_def.returns[1][1]]
+    for row in rows:
+        if type(row) is not row_class:
+            raise TypeError(f"view {view_def.name!r} must return {row_class.__name__} rows, got {type(row).__name__}")
+    return [row._values() for row in rows]

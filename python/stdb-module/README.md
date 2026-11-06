@@ -26,14 +26,28 @@ See [examples/hello](examples/hello) for a module that is verified against a loc
 
 SpacetimeDB loads wasm, and no host support for Python exists, so the module is a wasm file that contains
 [RustPython](https://github.com/RustPython/RustPython) plus your code. You need a Rust toolchain with the
-`wasm32-unknown-unknown` target, and optionally `wasm-opt`.
+`wasm32-unknown-unknown` target, and optionally `wasm-opt`. The tool needs a checkout of this repository
+(`uv sync` from `python/`), because the Rust runtime is not packaged in the wheel yet.
 
 ```bash
-scripts/build-wasm.sh examples/hello hello.wasm
-spacetime publish --bin-path hello.wasm my-database
+uv run stdb-module build examples/hello -o hello.wasm
+uv run stdb-module publish examples/hello my-database --server local
 ```
 
 `main.py` in the module directory is the entry point. It must import every other module of yours.
+
+## What you can use
+
+- `@table(name=..., public=..., indexes=[...], schedule=...)` with `column(primary_key / unique / index / auto_inc)`
+  and `index(...)`. Tables give `insert`, `iter`, `count`, `delete(row)`, and per index `find` / `update` /
+  `delete` (unique) or `filter` / `delete` (btree).
+- `@reducer`, `@reducer(lifecycle="init" | "client_connected" | "client_disconnected")`, and scheduled reducers
+  (a table with `schedule="reducer"` and a `ScheduleAt` column).
+- `@view` and `@view(anonymous=True)`: read-only queries returning `list[Row]` or `Row | None`.
+- Types: `bool`, `u8`..`u64`, `i8`..`i64`, `f32`, `float`, `str`, `list[T]`, `T | None`, `Identity`,
+  `ConnectionId`, `Timestamp`, `TimeDuration`, `ScheduleAt`.
+- A frozen part of the standard library: `typing`, `enum`, `collections`, `functools`, `re`, `json`, `copy`,
+  `textwrap`, `string`, `bisect`, `heapq` and a few more (`runtime/stdlib-modules.txt`). `print()` goes to the log.
 
 ## How it works
 
@@ -56,18 +70,21 @@ A reducer can be replayed, so it must give the same result every time.
 
 ## Limits today
 
-- **No standard library.** `import json`, `dataclasses`, `typing` and friends fail. Plan: freeze an allowlist.
-- **Size.** About 8 MB with `wasm-opt`. Freezing bytecode at build time and dropping the in-wasm compiler would
-  save about 2 MB (measured), but is not done. RustPython itself is roughly 5 MB.
-- **Types:** `bool`, `u8`..`u64`, `i8`..`i64`, `f32`, `float` (f64), `str`, `list[T]`, `T | None`. A bare `int`
-  is rejected because it has no width.
-- **Tables:** `insert` and a full scan with `iter()`. No indexes, primary keys, unique columns, update or delete.
-- **Not done:** lifecycle reducers (`init`, `client_connected`), scheduled reducers, views, procedures,
-  `Identity` / `Timestamp` as column types, and a CLI that wraps `build-wasm.sh`.
+- **No procedures.** Not started. They need `__call_procedure__`, transactions (`procedure_start_mut_tx`) and
+  a `ProcedureContext`.
+- **No range queries** on btree indexes (point lookups only), no multi-column unique constraints, no
+  default column values, no event tables.
+- **Standard library is an allowlist.** `os`, `time`, `random`, `datetime`, `threading`, `math`, `dataclasses`,
+  `contextlib` and `decimal` are not available. The OS and clock ones are blocked on purpose (determinism).
+- **Size.** About 8.8 MB with `wasm-opt`. Freezing bytecode at build time and dropping the in-wasm compiler
+  would save about 2 MB (measured, not done). RustPython itself is roughly 5 MB.
+- **Needs a Rust toolchain** to build, and the CLI needs a repository checkout. A prebuilt runtime with the
+  module's bytecode injected would remove both, and is not done.
 - **Pinned RustPython.** `rustpython-vm` 0.6.0 does not build against the newest `ruff` crates, so
   `runtime/Cargo.lock` pins them to 0.16.5. Keep the lockfile. Do not run a blanket `cargo update`.
-- **Load errors show up at publish.** If `main.py` fails to import, the error is printed by `spacetime publish`
-  as an "invalid identifier" message that contains the Python error text.
+- **Load errors show up at publish.** If `main.py` fails to import, `spacetime publish` prints an "invalid
+  identifier" message that contains the Python error text.
+- `stdb-module publish` is covered by unit tests only, not run against a server.
 
 ## Tests
 

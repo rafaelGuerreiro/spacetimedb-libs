@@ -19,7 +19,7 @@ def _define_player() -> type:
 def test_describe_lists_columns_in_declaration_order(host: FakeHost) -> None:
     _define_player()
 
-    tables, reducers = _registry.describe()
+    tables, reducers, _ = _registry.describe()
 
     assert tables == [
         {

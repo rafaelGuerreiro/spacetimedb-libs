@@ -74,7 +74,7 @@ def test_scheduled_table_is_described_with_its_reducer(host: FakeHost) -> None:
     def send_reminder(ctx: ReducerContext, row: reminder) -> None:  # type: ignore[valid-type]
         pass
 
-    (described,), _ = _registry.describe()
+    (described,), _, _ = _registry.describe()
 
     assert described["schedule"] == ("scheduled_at", "send_reminder")
 

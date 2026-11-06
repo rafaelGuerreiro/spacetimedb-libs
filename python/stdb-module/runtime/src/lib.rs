@@ -234,6 +234,81 @@ fn run_reducer(schema: &Schema, call: CallInfo, args: &[u8]) -> Result<(), Strin
     })
 }
 
+/// The `Row` type of a view's `Array(Row)` or `Option(Row)` return type.
+fn view_row(view: &schema::ViewDef) -> &types::Ty {
+    match &view.returns {
+        types::Ty::Array(row) | types::Ty::Option(row) => row,
+        other => unreachable!("a view returns an array or option of rows, got {other:?}"),
+    }
+}
+
+/// Runs a view and returns the bytes the host expects: a `RowData` header, then the rows as an array.
+fn run_view(schema: &Schema, anonymous: bool, id: usize, sender: Option<Vec<u8>>, args: &[u8]) -> Result<Vec<u8>, String> {
+    let view = schema
+        .views
+        .iter()
+        .filter(|view| view.anonymous == anonymous)
+        .nth(id)
+        .ok_or_else(|| {
+            format!(
+                "no {} view with id {id}",
+                if anonymous { "anonymous" } else { "caller-specific" }
+            )
+        })?;
+    interpreter().enter(|vm| {
+        let run = || -> PyResult<Vec<u8>> {
+            let mut input = args;
+            let mut values = Vec::with_capacity(view.params.len());
+            for param in &view.params {
+                values.push(param.ty.decode(vm, &mut input)?);
+            }
+            let sender = sender.map_or_else(|| vm.ctx.none(), |sender| vm.ctx.new_bytes(sender).into());
+            let rows = registry(vm)?
+                .get_attr("call_view", vm)?
+                .call((id, anonymous, sender, vm.ctx.new_tuple(values)), vm)?;
+            // The header is the first variant, `RowData`. An option view is sent as an array of zero or one rows.
+            let mut out = vec![0];
+            types::Ty::Array(Box::new(view_row(view).clone())).encode(vm, &rows, &mut out)?;
+            Ok(out)
+        };
+        run().map_err(|e| format!("view {:?} failed: {}", view.name, describe_error(vm, &e)))
+    })
+}
+
+/// The view result format is identified by this return code.
+const VIEW_RESULT_WITH_HEADER: i16 = 2;
+
+/// Called by the host to run a view for a caller.
+#[unsafe(no_mangle)]
+extern "C" fn __call_view__(
+    id: usize,
+    sender_0: u64,
+    sender_1: u64,
+    sender_2: u64,
+    sender_3: u64,
+    args: BytesSource,
+    sink: BytesSink,
+) -> i16 {
+    install_panic_hook();
+    let sender = reconstruct_sender([sender_0, sender_1, sender_2, sender_3]);
+    let bytes = ensure_schema()
+        .and_then(|schema| run_view(&schema, false, id, Some(sender), &read_source(args)))
+        .unwrap_or_else(|message| panic!("{message}"));
+    write_to_sink(sink, &bytes);
+    VIEW_RESULT_WITH_HEADER
+}
+
+/// Called by the host to run a view that does not depend on the caller.
+#[unsafe(no_mangle)]
+extern "C" fn __call_view_anon__(id: usize, args: BytesSource, sink: BytesSink) -> i16 {
+    install_panic_hook();
+    let bytes = ensure_schema()
+        .and_then(|schema| run_view(&schema, true, id, None, &read_source(args)))
+        .unwrap_or_else(|message| panic!("{message}"));
+    write_to_sink(sink, &bytes);
+    VIEW_RESULT_WITH_HEADER
+}
+
 /// Called by the host for every reducer call.
 #[unsafe(no_mangle)]
 extern "C" fn __call_reducer__(
@@ -270,7 +345,7 @@ mod tests {
     use super::*;
 
     const DECLARATIONS: &str = r#"
-from stdb_module import ReducerContext, column, index, reducer, table, u32, u64, _registry
+from stdb_module import AnonymousViewContext, ReducerContext, ViewContext, column, index, reducer, table, u32, u64, view, _registry
 
 @table(name="player", public=True)
 class Player:
@@ -289,6 +364,18 @@ class Item:
 @reducer
 def add_player(ctx: ReducerContext, id: u32, name: str) -> None:
     pass
+
+@view
+def my_items(ctx: ViewContext) -> list[Item]:
+    return []
+
+@view(anonymous=True)
+def top_items(ctx: AnonymousViewContext, owner: u32) -> list[Item]:
+    return []
+
+@view
+def first_item(ctx: ViewContext) -> Item | None:
+    return None
 
 _registry.describe()
 "#;
@@ -399,6 +486,19 @@ heapq.heapify(heap)
         );
         let unique: Vec<bool> = item.indexes.iter().map(|index| index.unique).collect();
         assert_eq!(unique, [true, true, false, false]);
+    }
+
+    #[test]
+    fn views_are_read_with_their_kind_and_index() {
+        let schema = run_python(DECLARATIONS).unwrap();
+
+        let views: Vec<(&str, bool, usize)> = schema.views.iter().map(|v| (v.name.as_str(), v.anonymous, v.index)).collect();
+        assert_eq!(
+            views,
+            [("my_items", false, 0), ("top_items", true, 0), ("first_item", false, 1)]
+        );
+        assert_eq!(schema.views[1].params.len(), 1);
+        assert!(matches!(schema.views[2].returns, types::Ty::Option(_)));
     }
 
     #[test]
