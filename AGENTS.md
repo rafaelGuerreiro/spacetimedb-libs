@@ -9,6 +9,8 @@ system, and a module adds only the crates it needs.
 - Crates: `stdb-error`, `stdb-uuid`, `stdb-validate`, `stdb-dice`, `stdb-duration`, `stdb-signal`. `stdb-match` and
   `stdb-inventory` are placeholders.
 - All crates share one version from `[workspace.package]` in `rust/Cargo.toml`.
+- `python/` is a uv workspace with `stdb-module` (backend wasm bindings) and `stdb-sdk` (client). Run `uv sync`,
+  `uv run ruff format`, `uv run ruff check`, `uv run mypy stdb-module stdb-sdk` and `uv run pytest` from `python/`.
 
 ## Commands
 

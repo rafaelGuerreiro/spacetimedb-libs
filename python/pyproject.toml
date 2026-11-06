@@ -1,0 +1,60 @@
+# Workspace root: not a published package. It only ties the subprojects together and holds shared tool config.
+[project]
+name = "spacetimedb-libs-python"
+version = "0.0.0"
+description = "Workspace for the Python SpacetimeDB projects."
+requires-python = ">=3.12"
+dependencies = []
+
+[tool.uv.workspace]
+members = ["stdb-module", "stdb-sdk"]
+
+[tool.uv.sources]
+stdb-module = { workspace = true }
+stdb-sdk = { workspace = true }
+
+[dependency-groups]
+dev = [
+    "stdb-module",
+    "stdb-sdk",
+    "mypy>=1.13",
+    "pytest>=8.3",
+    "ruff>=0.8",
+]
+
+[tool.ruff]
+line-length = 128
+target-version = "py312"
+src = ["stdb-module/src", "stdb-module/tests", "stdb-sdk/src", "stdb-sdk/tests"]
+
+[tool.ruff.lint]
+select = [
+    "E", "W",  # pycodestyle
+    "F",       # pyflakes
+    "I",       # isort
+    "B",       # bugbear
+    "UP",      # pyupgrade
+    "SIM",     # simplify
+    "RUF",     # ruff-specific
+    "N",       # pep8-naming
+    "PT",      # pytest style
+    "PL",      # pylint
+    "TRY",     # exception handling
+    "EM",      # error message hygiene
+]
+
+[tool.ruff.lint.pylint]
+max-args = 8
+
+[tool.ruff.lint.per-file-ignores]
+"**/tests/**" = ["PLR2004"]  # magic values are fine in assertions
+
+[tool.mypy]
+strict = true
+python_version = "3.12"
+mypy_path = ["stdb-module/src", "stdb-sdk/src"]
+explicit_package_bases = true
+
+[tool.pytest.ini_options]
+testpaths = ["stdb-module/tests", "stdb-sdk/tests"]
+addopts = ["-ra", "--strict-markers", "--strict-config"]

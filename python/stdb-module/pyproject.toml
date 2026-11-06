@@ -1,0 +1,26 @@
+[build-system]
+requires = ["uv_build>=0.8,<0.11"]
+build-backend = "uv_build"
+
+[project]
+name = "stdb-module"
+version = "0.1.0"
+description = "Write SpacetimeDB 2.x backend modules in Python: wasm ABI bindings and module API."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Rafael Guerreiro" }]
+requires-python = ">=3.12"
+dependencies = []
+keywords = ["spacetimedb", "wasm", "game-development"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Typing :: Typed",
+]
+
+[project.urls]
+Homepage = "https://github.com/rafaelGuerreiro/spacetimedb-libs"
+Repository = "https://github.com/rafaelGuerreiro/spacetimedb-libs"
+
+[tool.uv.build-backend]
+module-name = "stdb_module"
