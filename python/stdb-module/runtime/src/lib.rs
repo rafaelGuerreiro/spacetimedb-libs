@@ -236,7 +236,7 @@ mod tests {
     use super::*;
 
     const DECLARATIONS: &str = r#"
-from stdb_module import ReducerContext, reducer, table, u32, _registry
+from stdb_module import ReducerContext, column, index, reducer, table, u32, u64, _registry
 
 @table(name="player", public=True)
 class Player:
@@ -244,6 +244,13 @@ class Player:
     name: str
     nickname: str | None
     tags: list[str]
+
+@table(name="item", indexes=[index("owner", "kind", name="by_owner_kind")])
+class Item:
+    id: u64 = column(primary_key=True, auto_inc=True)
+    sku: str = column(unique=True)
+    owner: u32 = column(index=True)
+    kind: str
 
 @reducer
 def add_player(ctx: ReducerContext, id: u32, name: str) -> None:
@@ -268,12 +275,33 @@ _registry.describe()
     fn python_declarations_become_a_schema() {
         let schema = run_python(DECLARATIONS).unwrap();
 
-        assert_eq!(schema.tables.len(), 1);
+        assert_eq!(schema.tables.len(), 2);
         assert_eq!(schema.tables[0].name, "player");
         assert!(schema.tables[0].public);
         assert_eq!(schema.tables[0].columns.len(), 4);
         assert_eq!(schema.reducers[0].name, "add_player");
         assert_eq!(schema.reducers[0].params.len(), 2);
+    }
+
+    #[test]
+    fn keys_and_indexes_are_read_with_the_names_the_host_gives_them() {
+        let schema = run_python(DECLARATIONS).unwrap();
+        let item = &schema.tables[1];
+
+        assert_eq!(item.primary_key, Some(0));
+        assert_eq!(item.auto_inc, vec![0]);
+        let names: Vec<String> = item.indexes.iter().map(|index| item.index_name(index)).collect();
+        assert_eq!(
+            names,
+            [
+                "item_id_idx_btree",
+                "item_sku_idx_btree",
+                "item_owner_idx_btree",
+                "item_owner_kind_idx_btree"
+            ]
+        );
+        let unique: Vec<bool> = item.indexes.iter().map(|index| index.unique).collect();
+        assert_eq!(unique, [true, true, false, false]);
     }
 
     #[test]

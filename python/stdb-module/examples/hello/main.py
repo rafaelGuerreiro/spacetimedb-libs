@@ -1,4 +1,4 @@
-from stdb_module import ReducerContext, log, reducer, table, u32
+from stdb_module import ReducerContext, column, index, log, reducer, table, u32, u64
 
 
 @table(name="player", public=True)
@@ -40,3 +40,38 @@ def list_players(ctx: ReducerContext) -> None:
 def fingerprint(ctx: ReducerContext) -> None:
     # Must print the same on every instance of the module: hashing and set order cannot depend on a random seed.
     log.info(f"fingerprint hash={hash('abc')} set={list({'a', 'b', 'c', 'd', 'e'})} ts={ctx.timestamp_micros}")
+
+
+@table(name="item", public=True, indexes=[index("owner", "kind", name="by_owner_kind")])
+class Item:
+    id: u64 = column(primary_key=True, auto_inc=True)
+    sku: str = column(unique=True)
+    owner: u32 = column(index=True)
+    kind: str
+    qty: u32
+
+
+@reducer
+def add_item(ctx: ReducerContext, sku: str, owner: u32, kind: str, qty: u32) -> None:
+    stored = ctx.db.item.insert(Item(0, sku, owner, kind, qty))
+    log.info(f"added {stored}")
+
+
+@reducer
+def restock(ctx: ReducerContext, sku: str, qty: u32) -> None:
+    item = ctx.db.item.sku.find(sku)
+    if item is None:
+        raise ValueError(f"no item with sku {sku}")
+    item.qty += qty
+    log.info(f"restocked {ctx.db.item.id.update(item)}")
+
+
+@reducer
+def remove_owner(ctx: ReducerContext, owner: u32) -> None:
+    log.info(f"removed {ctx.db.item.owner.delete(owner)} items, {ctx.db.item.count()} left")
+
+
+@reducer
+def report(ctx: ReducerContext, owner: u32, kind: str) -> None:
+    matching = [item.sku for item in ctx.db.item.by_owner_kind.filter(owner, kind)]
+    log.info(f"report owner={owner} kind={kind} skus={matching} count={ctx.db.item.count()}")

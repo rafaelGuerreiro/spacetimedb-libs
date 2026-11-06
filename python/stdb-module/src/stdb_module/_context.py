@@ -61,19 +61,77 @@ class Rng:
                 return value % stop
 
 
+class UniqueIndex(Generic[Row]):
+    """Look up, replace or remove the one row with a given key. For primary key and unique columns."""
+
+    def __init__(self, table: Any, index: Any) -> None:
+        self._table = table
+        self._index = index
+
+    def find(self, *key: Any) -> "Row | None":
+        rows = _host.backend().find(self._table.name, self._index.accessor, key)
+        return self._table.cls._from_values(rows[0]) if rows else None
+
+    def update(self, row: Row) -> Row:
+        """Replace the row that has the same key as `row`. Raises if there is none."""
+        _check_row(self._table, row)
+        values = _host.backend().update(self._table.name, self._index.accessor, row._values())  # type: ignore[attr-defined]
+        return self._table.cls._from_values(values)  # type: ignore[no-any-return]
+
+    def delete(self, *key: Any) -> bool:
+        return bool(_host.backend().delete_by_index(self._table.name, self._index.accessor, key))
+
+
+class BTreeIndex(Generic[Row]):
+    """All rows that match a key. Pass one value per indexed column."""
+
+    def __init__(self, table: Any, index: Any) -> None:
+        self._table = table
+        self._index = index
+
+    def filter(self, *key: Any) -> list[Row]:
+        rows = _host.backend().find(self._table.name, self._index.accessor, key)
+        return [self._table.cls._from_values(values) for values in rows]
+
+    def delete(self, *key: Any) -> int:
+        """Remove every matching row, and return how many there were."""
+        return int(_host.backend().delete_by_index(self._table.name, self._index.accessor, key))
+
+
+def _check_row(table: Any, row: Any) -> None:
+    if type(row) is not table.cls:
+        raise TypeError(f"table {table.name!r} stores {table.cls.__name__}, got {type(row).__name__}")
+
+
 class TableHandle(Generic[Row]):
+    """Insert, scan and delete rows of one table. Each index adds an attribute named after it."""
+
     def __init__(self, table: Any) -> None:
         self._table = table
+        for index in table.indexes:
+            setattr(self, index.accessor, (UniqueIndex if index.unique else BTreeIndex)(table, index))
+
+    if False:
+
+        def __getattr__(self, name: str) -> Any: ...
 
     def insert(self, row: Row) -> Row:
-        if type(row) is not self._table.cls:
-            raise TypeError(f"table {self._table.name!r} stores {self._table.cls.__name__}, got {type(row).__name__}")
-        _host.backend().insert(self._table.name, row._values())  # type: ignore[attr-defined]
-        return row
+        """Insert a row. The result has generated values filled in, for example an `auto_inc` id."""
+        _check_row(self._table, row)
+        values = _host.backend().insert(self._table.name, row._values())  # type: ignore[attr-defined]
+        return self._table.cls._from_values(values)  # type: ignore[no-any-return]
 
     def iter(self) -> list[Row]:
         """All rows, in the order the host returns them."""
         return [self._table.cls._from_values(values) for values in _host.backend().scan(self._table.name)]
+
+    def count(self) -> int:
+        return int(_host.backend().count(self._table.name))
+
+    def delete(self, row: Row) -> bool:
+        """Remove this exact row. Returns whether it was there."""
+        _check_row(self._table, row)
+        return bool(_host.backend().delete_row(self._table.name, row._values()))  # type: ignore[attr-defined]
 
 
 class Db:

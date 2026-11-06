@@ -21,7 +21,16 @@ def test_describe_lists_columns_in_declaration_order(host: FakeHost) -> None:
 
     tables, reducers = _registry.describe()
 
-    assert tables == [("player", True, [("id", "u32"), ("name", "string")])]
+    assert tables == [
+        {
+            "name": "player",
+            "public": True,
+            "columns": [("id", "u32"), ("name", "string")],
+            "primary_key": None,
+            "auto_inc": [],
+            "indexes": [],
+        }
+    ]
     assert reducers == []
 
 
