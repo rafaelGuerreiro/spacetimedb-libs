@@ -25,6 +25,8 @@ dev = [
 [tool.ruff]
 line-length = 128
 target-version = "py312"
+# The runtime stages copies of module files in user/. They are not this repo's source.
+extend-exclude = ["stdb-module/runtime"]
 src = ["stdb-module/src", "stdb-module/tests", "stdb-sdk/src", "stdb-sdk/tests"]
 
 [tool.ruff.lint]
@@ -40,8 +42,14 @@ select = [
     "PT",      # pytest style
     "PL",      # pylint
     "TRY",     # exception handling
-    "EM",      # error message hygiene
 ]
+ignore = [
+    "TRY003",  # messages carry context inline
+    "UP046", "UP047",  # PEP 695 generics: the wasm interpreter has not been checked against that syntax
+]
+
+# `stdb_module._compat` re-exports `typing` names, so tell ruff to treat it like `typing` (for `@overload`).
+typing-modules = ["stdb_module._compat"]
 
 [tool.ruff.lint.pylint]
 max-args = 8
@@ -54,6 +62,7 @@ strict = true
 python_version = "3.12"
 mypy_path = ["stdb-module/src", "stdb-sdk/src"]
 explicit_package_bases = true
+exclude = ["stdb-module/runtime/"]
 
 [tool.pytest.ini_options]
 testpaths = ["stdb-module/tests", "stdb-sdk/tests"]

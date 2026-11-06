@@ -1,0 +1,11 @@
+# `getrandom` has no source of randomness on wasm32-unknown-unknown. The runtime provides one (see src/rng.rs)
+# that comes from the reducer's deterministic RNG, never from the host OS.
+#
+# RustPython sizes its recursion limit from the stack, and importing a module needs a deep stack. The default
+# wasm stack (1 MiB) is too small: describe traps with `unreachable`. Give it 8 MiB.
+[target.wasm32-unknown-unknown]
+rustflags = ['--cfg', 'getrandom_backend="custom"', '-C', 'link-arg=-zstack-size=8388608']
+
+# Same reason for native test threads (default 2 MiB).
+[env]
+RUST_MIN_STACK = "16777216"

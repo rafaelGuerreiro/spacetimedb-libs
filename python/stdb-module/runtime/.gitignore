@@ -1,0 +1,4 @@
+/target
+# Staging area filled by scripts/build-wasm.sh with the module's Python files.
+/user/*
+!/user/.gitkeep

@@ -1,0 +1,30 @@
+[package]
+name = "stdb-py-runtime"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.86"
+publish = false
+license = "MIT"
+description = "Runs a Python SpacetimeDB module inside wasm: ABI exports, host calls and BSATN codec around RustPython."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+spacetimedb-bindings-sys = "=2.14.1"
+# Same as the `spacetimedb` crate: the default features pull in a metrics crate that is not published.
+spacetimedb-lib = { version = "=2.14.1", default-features = false }
+rustpython-vm = { version = "=0.6.0", default-features = false, features = ["compiler"] }
+getrandom = "0.4"
+# Same version and generator as `ctx.rng()` in the Rust SDK, so a seed gives the same numbers.
+rand = { version = "0.8", default-features = false, features = ["std_rng"] }
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# Not part of ../../rust: this crate pulls in RustPython and has its own lockfile.
+[workspace]
