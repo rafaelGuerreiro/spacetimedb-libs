@@ -44,7 +44,7 @@ Question names must be unique. Answers come back in question order.
 
 ## API token
 
-Each provider has one token in the private table `stdb_priv_decision_token_v1`. Register it from a reducer of your
+Each provider has one token in the private table `stdb_decision_token_v1`. Register it from a reducer of your
 own, and check who calls it. The crate has no built-in reducer for this, because any client could call it.
 
 ```rust
@@ -121,16 +121,16 @@ fn on_decision(ctx: &ReducerContext, done: &DecisionCompletedV1) -> DbResult<()>
   uses it fails to link (`undefined symbol: __stdb_signal_dispatch_v1`).
 - `request_decision` fails right away if the request is invalid or the provider has no token.
 - A provider or network failure is not lost: it is saved as `DecisionOutcomeV1::Failed` and the handler runs.
-- The result stays in `stdb_priv_decision_result_v1`. Delete the row when you have used it.
+- The result stays in `stdb_decision_result_v1`. Delete the row when you have used it.
 
 ## Tables and procedures
 
 | Name | Kind | Feature | Purpose |
 |---|---|---|---|
-| `stdb_priv_decision_token_v1` | private table | always | API token per provider |
-| `stdb_priv_decision_request_v1` | private scheduled table | `queue` | queued requests |
-| `stdb_priv_decision_request_run_v1` | scheduled procedure | `queue` | calls the provider, saves the result, emits the signal; clients can't call it |
-| `stdb_priv_decision_result_v1` | private table | `queue` | outcome of each request |
+| `stdb_decision_token_v1` | private table | always | API token per provider |
+| `stdb_decision_request_v1` | private scheduled table | `queue` | queued requests |
+| `stdb_decision_request_run_v1` | scheduled procedure | `queue` | calls the provider, saves the result, emits the signal; clients can't call it |
+| `stdb_decision_result_v1` | private table | `queue` | outcome of each request |
 
 ## Limits
 

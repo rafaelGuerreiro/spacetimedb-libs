@@ -12,7 +12,7 @@
 //! 1. **Procedures**: [`DecisionProcedureExt::decide`] makes the HTTP call inside your own procedure
 //!    and returns the answer.
 //! 2. **Tables** (feature `queue`): [`DecisionQueueExt::request_decision`] queues the request from any
-//!    reducer. A scheduled procedure makes the call, saves a [`StdbPrivDecisionResultV1`] row and emits
+//!    reducer. A scheduled procedure makes the call, saves a [`StdbDecisionResultV1`] row and emits
 //!    [`DecisionCompletedV1`] through `stdb-signal`. Your route handles it. This workflow needs
 //!    `stdb_signal::dispatcher!` in the module, which is why it is opt-in.
 //!
@@ -32,10 +32,10 @@ mod queue;
 pub use client::DecisionProcedureExt;
 #[cfg(feature = "queue")]
 pub use queue::{
-    DecisionCompletedV1, DecisionOutcomeV1, DecisionQueueExt, StdbPrivDecisionRequestV1, StdbPrivDecisionResultV1,
-    stdb_priv_decision_request_run_v1, stdb_priv_decision_request_v1, stdb_priv_decision_result_v1,
+    DecisionCompletedV1, DecisionOutcomeV1, DecisionQueueExt, StdbDecisionRequestV1, StdbDecisionResultV1,
+    stdb_decision_request_run_v1, stdb_decision_request_v1, stdb_decision_result_v1,
 };
-pub use token::{DecisionTokenExt, StdbPrivDecisionTokenV1, stdb_priv_decision_token_v1};
+pub use token::{DecisionTokenExt, StdbDecisionTokenV1, stdb_decision_token_v1};
 pub use types::{
     DecisionAnswerV1, DecisionChoiceAnswerV1, DecisionChoiceProbabilityV1, DecisionChoiceV1, DecisionLevelV1,
     DecisionPredicateAnswerV1, DecisionProviderV1, DecisionQuestionKindV1, DecisionQuestionV1, DecisionRefusalAnswerV1,

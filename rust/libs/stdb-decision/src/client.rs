@@ -1,6 +1,5 @@
 use crate::{
-    DecisionProviderV1, DecisionQuestionV1, DecisionRequestV1, DecisionResponseV1, jev, openai,
-    token::stdb_priv_decision_token_v1,
+    DecisionProviderV1, DecisionQuestionV1, DecisionRequestV1, DecisionResponseV1, jev, openai, token::stdb_decision_token_v1,
 };
 use spacetimedb::{ProcedureContext, http::Request};
 use stdb_error::{DbError, DbResult, ResultExt};
@@ -26,7 +25,7 @@ impl DecisionProcedureExt for ProcedureContext {
 
         let provider = request.provider;
         let token = self.try_with_tx(|tx| {
-            tx.db.stdb_priv_decision_token_v1().provider().find(provider).ok_or_else(|| {
+            tx.db.stdb_decision_token_v1().provider().find(provider).ok_or_else(|| {
                 DbError::internal(format!(
                     "no {} token is registered; call register_decision_token first",
                     provider.label()

@@ -9,8 +9,8 @@ const MAX_URL_LEN: u64 = 2_048;
 const MAX_MODEL_LEN: u64 = 256;
 
 /// The API token for one provider. The table is private: clients can't subscribe to it.
-#[table(accessor = stdb_priv_decision_token_v1, name = "stdb_priv_decision_token_v1")]
-pub struct StdbPrivDecisionTokenV1 {
+#[table(accessor = stdb_decision_token_v1, name = "stdb_decision_token_v1")]
+pub struct StdbDecisionTokenV1 {
     #[primary_key]
     pub provider: DecisionProviderV1,
     pub api_key: String,
@@ -22,9 +22,9 @@ pub struct StdbPrivDecisionTokenV1 {
 }
 
 // Hand-written so that logging a row can never print the key.
-impl fmt::Debug for StdbPrivDecisionTokenV1 {
+impl fmt::Debug for StdbDecisionTokenV1 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("StdbPrivDecisionTokenV1")
+        f.debug_struct("StdbDecisionTokenV1")
             .field("provider", &self.provider)
             .field("api_key", &"<redacted>")
             .field("endpoint_url", &self.endpoint_url)
@@ -63,7 +63,7 @@ impl DecisionTokenExt for ReducerContext {
     ) -> DbResult<()> {
         validate_token(api_key, endpoint_url, model)?;
 
-        let row = StdbPrivDecisionTokenV1 {
+        let row = StdbDecisionTokenV1 {
             provider,
             api_key: api_key.to_string(),
             endpoint_url: endpoint_url.map(str::to_string),
@@ -71,7 +71,7 @@ impl DecisionTokenExt for ReducerContext {
             updated_at: self.timestamp,
         };
 
-        let tokens = self.db.stdb_priv_decision_token_v1();
+        let tokens = self.db.stdb_decision_token_v1();
         if tokens.provider().find(provider).is_some() {
             tokens.provider().update(row);
         } else {
@@ -89,7 +89,7 @@ impl DecisionTokenExt for ReducerContext {
     }
 
     fn remove_decision_token(&self, provider: DecisionProviderV1) -> DbResult<()> {
-        if !self.db.stdb_priv_decision_token_v1().provider().delete(provider) {
+        if !self.db.stdb_decision_token_v1().provider().delete(provider) {
             return Err(DbError::NotFound(format!("no {} token is registered", provider.label())));
         }
         Ok(())
@@ -123,7 +123,7 @@ mod tests {
 
     #[test]
     fn debug_output_never_contains_the_api_key() {
-        let row = StdbPrivDecisionTokenV1 {
+        let row = StdbDecisionTokenV1 {
             provider: DecisionProviderV1::OpenAi,
             api_key: "sk-secret-value".to_string(),
             endpoint_url: None,

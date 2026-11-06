@@ -1,6 +1,4 @@
-use crate::{
-    DecisionProcedureExt, DecisionProviderV1, DecisionRequestV1, DecisionResponseV1, token::stdb_priv_decision_token_v1,
-};
+use crate::{DecisionProcedureExt, DecisionProviderV1, DecisionRequestV1, DecisionResponseV1, token::stdb_decision_token_v1};
 use spacetimedb::{Identity, ProcedureContext, ReducerContext, ScheduleAt, SpacetimeType, Table, Timestamp, procedure, table};
 use stdb_error::{DbError, DbResult, ResultExt};
 use stdb_signal::{Signal, SignalExt};
@@ -17,14 +15,14 @@ pub enum DecisionOutcomeV1 {
 }
 
 /// A queued request. The scheduler deletes the row when the procedure starts, so the outcome lives in
-/// [`StdbPrivDecisionResultV1`].
+/// [`StdbDecisionResultV1`].
 #[table(
-    accessor = stdb_priv_decision_request_v1,
-    name = "stdb_priv_decision_request_v1",
-    scheduled(stdb_priv_decision_request_run_v1)
+    accessor = stdb_decision_request_v1,
+    name = "stdb_decision_request_v1",
+    scheduled(stdb_decision_request_run_v1)
 )]
 #[derive(Debug)]
-pub struct StdbPrivDecisionRequestV1 {
+pub struct StdbDecisionRequestV1 {
     #[primary_key]
     #[auto_inc]
     pub request_id: u64,
@@ -38,9 +36,9 @@ pub struct StdbPrivDecisionRequestV1 {
 }
 
 /// The outcome of one request. Delete the row once your handler has used it.
-#[table(accessor = stdb_priv_decision_result_v1, name = "stdb_priv_decision_result_v1")]
+#[table(accessor = stdb_decision_result_v1, name = "stdb_decision_result_v1")]
 #[derive(Debug)]
-pub struct StdbPrivDecisionResultV1 {
+pub struct StdbDecisionResultV1 {
     #[primary_key]
     pub request_id: u64,
     pub requester: Identity,
@@ -77,7 +75,7 @@ impl DecisionQueueExt for ReducerContext {
         validate_queued(&request, tag)?;
 
         let provider = request.provider;
-        if self.db.stdb_priv_decision_token_v1().provider().find(provider).is_none() {
+        if self.db.stdb_decision_token_v1().provider().find(provider).is_none() {
             return Err(DbError::internal(format!(
                 "no {} token is registered; call register_decision_token first",
                 provider.label()
@@ -86,8 +84,8 @@ impl DecisionQueueExt for ReducerContext {
 
         let job = self
             .db
-            .stdb_priv_decision_request_v1()
-            .try_insert(StdbPrivDecisionRequestV1 {
+            .stdb_decision_request_v1()
+            .try_insert(StdbDecisionRequestV1 {
                 request_id: 0,
                 scheduled_at: self.timestamp.into(),
                 requester: self.sender(),
@@ -112,15 +110,15 @@ fn validate_queued(request: &DecisionRequestV1, tag: &str) -> DbResult<()> {
     validate_str("tag", tag, 0, MAX_TAG_LEN)
 }
 
-#[procedure(name = "stdb_priv_decision_request_run_v1")]
-pub fn stdb_priv_decision_request_run_v1(ctx: &mut ProcedureContext, job: StdbPrivDecisionRequestV1) {
+#[procedure(name = "stdb_decision_request_run_v1")]
+pub fn stdb_decision_request_run_v1(ctx: &mut ProcedureContext, job: StdbDecisionRequestV1) {
     // Nobody reads a scheduled procedure's return value, so a failure is raised as a panic to reach the module log.
     if let Err(err) = run(ctx, job) {
         panic!("decision request failed to complete: {err}");
     }
 }
 
-fn run(ctx: &mut ProcedureContext, job: StdbPrivDecisionRequestV1) -> DbResult<()> {
+fn run(ctx: &mut ProcedureContext, job: StdbDecisionRequestV1) -> DbResult<()> {
     ctx.require_private_access()?;
 
     let outcome = match ctx.decide(&job.request) {
@@ -140,12 +138,12 @@ fn run(ctx: &mut ProcedureContext, job: StdbPrivDecisionRequestV1) -> DbResult<(
 }
 
 // The result is saved in its own transaction, before the handler runs, so a failing handler can't lose it.
-fn save_result(ctx: &mut ProcedureContext, job: &StdbPrivDecisionRequestV1, outcome: &DecisionOutcomeV1) -> DbResult<()> {
+fn save_result(ctx: &mut ProcedureContext, job: &StdbDecisionRequestV1, outcome: &DecisionOutcomeV1) -> DbResult<()> {
     let completed_at = ctx.timestamp;
     ctx.try_with_tx(|tx| {
         tx.db
-            .stdb_priv_decision_result_v1()
-            .try_insert(StdbPrivDecisionResultV1 {
+            .stdb_decision_result_v1()
+            .try_insert(StdbDecisionResultV1 {
                 request_id: job.request_id,
                 requester: job.requester,
                 provider: job.request.provider,
@@ -159,7 +157,7 @@ fn save_result(ctx: &mut ProcedureContext, job: &StdbPrivDecisionRequestV1, outc
     })
 }
 
-fn notify(ctx: &mut ProcedureContext, job: &StdbPrivDecisionRequestV1, outcome: DecisionOutcomeV1) -> DbResult<()> {
+fn notify(ctx: &mut ProcedureContext, job: &StdbDecisionRequestV1, outcome: DecisionOutcomeV1) -> DbResult<()> {
     ctx.try_with_tx(|tx| {
         tx.emit(DecisionCompletedV1 {
             request_id: job.request_id,
