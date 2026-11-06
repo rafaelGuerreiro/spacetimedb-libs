@@ -9,6 +9,8 @@ system, and a module adds only the crates it needs.
 - Crates: `stdb-error`, `stdb-uuid`, `stdb-validate`, `stdb-dice`, `stdb-duration`, `stdb-signal`, `stdb-decision`.
   `stdb-match` and `stdb-inventory` are placeholders.
 - All crates share one version from `[workspace.package]` in `rust/Cargo.toml`.
+- `rust/examples/` holds runnable example modules, also workspace members and never published. Each one uses the
+  crates the way a module should. Keep them building and tested, and update them when a crate's API changes.
 
 ## Commands
 

@@ -4,7 +4,7 @@ use crate::{
 use spacetimedb::{ProcedureContext, http::Request};
 use stdb_error::{DbError, DbResult, ResultExt};
 
-const SNIPPET_CHARS: usize = 200;
+const SNIPPET_CHARS: usize = 500;
 
 /// Workflow 1: call a provider from your own procedure and use the answer right away.
 ///
@@ -95,16 +95,19 @@ fn interpret_response(
     body: &[u8],
 ) -> DbResult<DecisionResponseV1> {
     let label = provider.label();
-    match status {
-        200..=299 => match provider {
-            DecisionProviderV1::Jev => jev::parse_response(questions, body),
-            DecisionProviderV1::OpenAi => openai::parse_response(questions, body),
-        },
-        429 => Err(DbError::RateLimited(format!("{label} rate limit reached: {}", snippet(body)))),
-        _ => Err(DbError::internal(format!(
-            "{label} returned status {status}: {}",
-            snippet(body)
-        ))),
+    if !(200..=299).contains(&status) {
+        // Error bodies can echo parts of the API key, and this message reaches clients through the
+        // result row. The body goes to the debug log, and the message keeps only the status.
+        log::debug!("{label} error response: status={status}, body={}", snippet(body));
+        return Err(match status {
+            429 => DbError::RateLimited(format!("{label} rate limit reached")),
+            _ => DbError::internal(format!("{label} returned status {status}")),
+        });
+    }
+
+    match provider {
+        DecisionProviderV1::Jev => jev::parse_response(questions, body),
+        DecisionProviderV1::OpenAi => openai::parse_response(questions, body),
     }
 }
 
@@ -126,21 +129,16 @@ mod tests {
         let err = interpret(DecisionProviderV1::Jev, 429, "slow down").unwrap_err();
 
         assert!(matches!(err, DbError::RateLimited(_)));
-        assert_eq!(err.to_string(), "E429: Jev rate limit reached: slow down");
+        assert_eq!(err.to_string(), "E429: Jev rate limit reached");
     }
 
     #[test]
-    fn other_failures_include_the_status_and_the_start_of_the_body() {
-        let long_body = "x".repeat(500);
+    fn other_failures_report_the_status_and_never_the_body() {
+        let body = r#"{"error": {"message": "Incorrect API key provided: sk-secre***alue"}}"#;
 
-        let err = interpret(DecisionProviderV1::OpenAi, 401, &long_body)
-            .unwrap_err()
-            .to_string();
+        let err = interpret(DecisionProviderV1::OpenAi, 401, body).unwrap_err().to_string();
 
-        assert_eq!(
-            err,
-            format!("E500: OpenAI returned status 401: {}", "x".repeat(SNIPPET_CHARS))
-        );
+        assert_eq!(err, "E500: OpenAI returned status 401");
     }
 
     #[test]

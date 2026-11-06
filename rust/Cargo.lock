@@ -204,6 +204,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "example-decision-procedure"
+version = "0.2.0"
+dependencies = [
+ "spacetimedb",
+ "stdb-decision",
+ "stdb-error",
+ "stdb-validate",
+]
+
+[[package]]
+name = "example-decision-queue"
+version = "0.2.0"
+dependencies = [
+ "spacetimedb",
+ "stdb-decision",
+ "stdb-error",
+ "stdb-signal",
+ "stdb-validate",
+]
+
+[[package]]
 name = "find-msvc-tools"
 version = "0.1.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"

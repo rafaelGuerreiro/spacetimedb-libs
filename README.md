@@ -17,6 +17,8 @@ Contains Rust libraries that provide common backend functionalities for Spacetim
 
 Each crate is independent. Add only the ones your module needs.
 
+Runnable example modules live in [`/rust/examples`](rust/examples/README.md).
+
 ## Getting Started
 
 ```toml

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["libs/*"]
+members = ["libs/*", "examples/*"]
 
 [workspace.package]
 version = "0.2.0"
