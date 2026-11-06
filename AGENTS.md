@@ -6,6 +6,8 @@
 system, and a module adds only the crates it needs.
 
 - `rust/` is a Cargo workspace. Every crate lives in `rust/libs/<crate>`.
+- `go/` holds three Go modules: `bsatn` (codec), `bindings` (module written in Go, built with TinyGo) and `sdk`
+  (client). `go/go.work` ties them together for local work.
 - Crates: `stdb-error`, `stdb-uuid`, `stdb-validate`, `stdb-dice`, `stdb-duration`, `stdb-signal`. `stdb-match` and
   `stdb-inventory` are placeholders.
 - All crates share one version from `[workspace.package]` in `rust/Cargo.toml`.
@@ -23,6 +25,21 @@ cargo package --workspace --no-verify --allow-dirty       # packaging dry run
 ```
 
 Run fmt, the tests and the wasm check after every change. Never run `cargo publish`.
+
+## Go commands
+
+Run from each of `go/bsatn`, `go/bindings` and `go/sdk`. Use `go` 1.25+, because TinyGo 0.44 needs it.
+
+```bash
+gofmt -l .                  # must print nothing
+go vet ./...
+go test -race ./...
+# Module build check. Standard Go can't be used: SpacetimeDB rejects its WASI/gojs imports.
+tinygo build -target=wasm-unknown -gc=conservative -o /tmp/players.wasm ./examples/players   # in go/bindings
+```
+
+Go code follows the same rules as the Rust crates where they apply: no reflection or `any` in public APIs, errors
+carry context and wrap with `%w`, and each module depends only on what it uses.
 
 ## Code style
 
