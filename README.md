@@ -16,6 +16,13 @@ Contains Rust libraries that provide common backend functionalities for Spacetim
 
 Each crate is independent. Add only the ones your module needs.
 
+### `/go`
+Go support for SpacetimeDB 2.x, with no code generation. See [`go/README.md`](go/README.md).
+
+- **`bindings`**: Write a module in Go. Tables, indexes, reducers and lifecycle hooks, compiled to wasm with TinyGo
+- **`sdk`**: Go client. Connect, subscribe, mirror rows in a local cache and call reducers
+- **`bsatn`**: The BSATN codec both of them share
+
 ## Getting Started
 
 ```toml
@@ -53,6 +60,13 @@ To run tests:
 ```bash
 cd rust
 cargo +nightly fmt && cargo check --all && cargo test
+```
+
+For the Go modules:
+
+```bash
+cd go
+for m in bsatn bindings sdk; do (cd $m && go vet ./... && go test -race ./...); done
 ```
 
 ## Contributing

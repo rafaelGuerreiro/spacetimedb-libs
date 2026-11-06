@@ -7,6 +7,10 @@
 		{
 			"name": "rust",
 			"path": "rust"
+		},
+		{
+			"name": "go",
+			"path": "go"
 		}
 	],
 	"settings": {}
