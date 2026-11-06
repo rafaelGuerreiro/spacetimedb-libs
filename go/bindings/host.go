@@ -24,6 +24,8 @@ type host interface {
 	rowCount(table tableID) (uint64, error)
 	readSource(source uint32) ([]byte, error)
 	writeSink(sink uint32, data []byte) error
+	// moduleIdentity returns the identity of this database, as little-endian bytes.
+	moduleIdentity() [32]byte
 	log(level LogLevel, message string)
 }
 
@@ -49,4 +51,5 @@ func (unavailableHost) deleteByIndexPoint(indexID, []byte) (uint32, error) {
 func (unavailableHost) rowCount(tableID) (uint64, error)  { panic(unavailableMessage) }
 func (unavailableHost) readSource(uint32) ([]byte, error) { panic(unavailableMessage) }
 func (unavailableHost) writeSink(uint32, []byte) error    { panic(unavailableMessage) }
+func (unavailableHost) moduleIdentity() [32]byte          { panic(unavailableMessage) }
 func (unavailableHost) log(LogLevel, string)              { panic(unavailableMessage) }

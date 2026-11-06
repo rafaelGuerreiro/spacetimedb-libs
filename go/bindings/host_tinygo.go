@@ -37,6 +37,9 @@ func rawBytesSourceRead(source uint32, buf *byte, bufLen *uint32) int32
 //go:wasmimport spacetime_10.0 bytes_sink_write
 func rawBytesSinkWrite(sink uint32, buf *byte, bufLen *uint32) uint32
 
+//go:wasmimport spacetime_10.0 identity
+func rawIdentity(out *byte)
+
 //go:wasmimport spacetime_10.0 console_log
 func rawConsoleLog(level uint32, target *byte, targetLen uint32, file *byte, fileLen uint32, line uint32, msg *byte, msgLen uint32)
 
@@ -198,6 +201,12 @@ func (wasmHost) writeSink(sink uint32, data []byte) error {
 		data = data[n:]
 	}
 	return nil
+}
+
+func (wasmHost) moduleIdentity() [32]byte {
+	var id [32]byte
+	rawIdentity(&id[0])
+	return id
 }
 
 func (wasmHost) log(level LogLevel, message string) {

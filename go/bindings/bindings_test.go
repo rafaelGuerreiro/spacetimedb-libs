@@ -3,35 +3,20 @@ package bindings
 import (
 	"encoding/hex"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/rafaelGuerreiro/spacetimedb-libs/go/bsatn"
 )
 
+// item matches the layout the fake host understands: a u64 id, then a string name.
 type item struct {
-	ID   uint64
-	Name string
+	ID   uint64 `stdb:"primary_key,auto_inc"`
+	Name string `stdb:"unique"`
 }
 
-func itemDef() TableDef[item] {
-	return TableDef[item]{
-		Name:       "item",
-		Access:     Public,
-		PrimaryKey: "id",
-		AutoInc:    "id",
-		Indexes:    []IndexDef{{Columns: []string{"name"}, Unique: true}},
-		Columns:    []Field{Col("id", U64), Col("name", String)},
-		Encode: func(w *bsatn.Writer, it item) {
-			w.U64(it.ID)
-			w.String(it.Name)
-		},
-		Decode:     func(r *bsatn.Reader) item { return item{ID: r.U64(), Name: r.String()} },
-		SetAutoInc: func(it *item, r *bsatn.Reader) { it.ID = r.U64() },
-	}
-}
-
-// setup resets global state, registers the item table and installs a fake host.
+// setup resets global state, declares the item table and installs a fake host.
 func setup(t *testing.T) (*Table[item], *fakeHost) {
 	t.Helper()
 	resetRegistry()
@@ -41,15 +26,7 @@ func setup(t *testing.T) (*Table[item], *fakeHost) {
 		restore()
 		resetRegistry()
 	})
-	return NewTable(itemDef()), host
-}
-
-func byID(tbl *Table[item]) *Index[item, uint64] {
-	return NewIndex(tbl, []string{"id"}, func(w *bsatn.Writer, id uint64) { w.U64(id) })
-}
-
-func byName(tbl *Table[item]) *Index[item, string] {
-	return NewIndex(tbl, []string{"name"}, func(w *bsatn.Writer, n string) { w.String(n) })
+	return NewTable[item]("item", Public()), host
 }
 
 func TestInsertPopulatesAutoIncrementColumn(t *testing.T) {
@@ -108,21 +85,23 @@ func TestAllAndCount(t *testing.T) {
 	}
 }
 
-func TestIndexFindFilterDelete(t *testing.T) {
+func TestUniqueIndexFindDelete(t *testing.T) {
 	tbl, _ := setup(t)
+	byName := Unique[string](tbl, "name")
+	byID := Unique[uint64](tbl, "id")
 	for _, n := range []string{"a", "b"} {
 		if _, err := tbl.Insert(item{Name: n}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	got, found, err := byName(tbl).Find("b")
+	got, found, err := byName.Find("b")
 	if err != nil || !found || got.ID != 2 {
 		t.Fatalf("Find(b) = %v, %v, %v", got, found, err)
 	}
-	if _, found, _ := byID(tbl).Find(99); found {
+	if _, found, _ := byID.Find(99); found {
 		t.Fatal("Find(99) found a row")
 	}
-	n, err := byName(tbl).Delete("a")
+	n, err := byName.Delete("a")
 	if err != nil || n != 1 {
 		t.Fatalf("Delete(a) = %d, %v", n, err)
 	}
@@ -131,84 +110,168 @@ func TestIndexFindFilterDelete(t *testing.T) {
 	}
 }
 
-func TestIndexUpdateReplacesRow(t *testing.T) {
+func TestUniqueIndexUpdateReplacesRow(t *testing.T) {
 	tbl, _ := setup(t)
+	byID := Unique[uint64](tbl, "id")
 	if _, err := tbl.Insert(item{Name: "old"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := byID(tbl).Update(item{ID: 1, Name: "new"}); err != nil {
+	if _, err := byID.Update(item{ID: 1, Name: "new"}); err != nil {
 		t.Fatal(err)
 	}
-	got, _, _ := byID(tbl).Find(1)
+	got, _, _ := byID.Find(1)
 	if got.Name != "new" {
 		t.Fatalf("Name = %q, want new", got.Name)
 	}
 }
 
-func TestIndexUpdateMissingRowReturnsNoSuchRow(t *testing.T) {
+func TestUniqueIndexUpdateMissingRowReturnsNoSuchRow(t *testing.T) {
 	tbl, _ := setup(t)
-	_, err := byID(tbl).Update(item{ID: 7, Name: "ghost"})
+	_, err := Unique[uint64](tbl, "id").Update(item{ID: 7, Name: "ghost"})
 	if !errors.Is(err, ErrNoSuchRow) {
 		t.Fatalf("err = %v, want ErrNoSuchRow", err)
 	}
 }
 
-func TestNonUniqueIndexRejectsUpdate(t *testing.T) {
-	resetRegistry()
-	t.Cleanup(resetRegistry)
-	def := itemDef()
-	def.Indexes = []IndexDef{{Columns: []string{"name"}}}
-	tbl := NewTable(def)
-	_, err := byName(tbl).Update(item{ID: 1, Name: "x"})
-	if err == nil || !strings.Contains(err.Error(), "not unique") {
-		t.Fatalf("err = %v, want a not-unique error", err)
-	}
+type tagged struct {
+	ID   uint64 `stdb:"primary_key"`
+	Team string `stdb:"index"`
+	Rank uint32
 }
 
 func TestFindFailsWhenIndexMatchesManyRows(t *testing.T) {
-	resetRegistry()
-	host := newFakeHost()
-	t.Cleanup(installFakeHost(host))
-	t.Cleanup(resetRegistry)
-	tbl := NewTable(itemDef())
+	tbl, host := setup(t)
 	// Bypass uniqueness the way a non-unique index would allow.
 	host.rows[1] = [][]byte{{1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}}
-	_, _, err := byName(tbl).Find("")
+	_, _, err := Unique[string](tbl, "name").Find("")
 	if err == nil || !strings.Contains(err.Error(), "matched 2 rows") {
 		t.Fatalf("err = %v, want a multiple-match error", err)
 	}
 }
 
-func TestNewIndexPanicsForUndeclaredIndex(t *testing.T) {
+func TestIndexHandlesPanicOnBadDeclarations(t *testing.T) {
 	tbl, _ := setup(t)
+	tests := map[string]func(){
+		"undeclared index":    func() { Unique[uint64](tbl, "nope") },
+		"wrong key type":      func() { Unique[string](tbl, "id") },
+		"several for one col": func() { Unique[uint64](tbl, "id", "name") },
+	}
+	for name, fn := range tests {
+		t.Run(name, func(t *testing.T) {
+			defer func() {
+				if recover() == nil {
+					t.Fatal("expected a panic")
+				}
+			}()
+			fn()
+		})
+	}
+}
+
+func TestBTreeHandleAllowedOnUniqueIndex(t *testing.T) {
+	tbl, _ := setup(t)
+	BTree[string](tbl, "name") // a unique index is also a valid BTree index
+}
+
+func TestBTreeRequiresDeclaredIndex(t *testing.T) {
+	resetRegistry()
+	t.Cleanup(resetRegistry)
+	tbl := NewTable[tagged]("tagged")
+	_ = BTree[string](tbl, "team") // declared via the `index` tag
 	defer func() {
 		if recover() == nil {
-			t.Fatal("expected a panic for an undeclared index")
+			t.Fatal("BTree on an undeclared column index should panic")
 		}
 	}()
-	NewIndex(tbl, []string{"nope"}, func(*bsatn.Writer, uint64) {})
+	BTree[uint32](tbl, "rank")
+}
+
+func TestMultiColumnIndexKeyIsAStruct(t *testing.T) {
+	resetRegistry()
+	t.Cleanup(resetRegistry)
+	tbl := NewTable[tagged]("tagged", WithUniqueIndex("team", "rank"))
+	type teamRank struct {
+		Team string
+		Rank uint32
+	}
+	_ = Unique[teamRank](tbl, "team", "rank")
+	defer func() {
+		if recover() == nil {
+			t.Fatal("a key struct with the wrong field types should panic")
+		}
+	}()
+	type wrong struct {
+		Team string
+		Rank string
+	}
+	Unique[wrong](tbl, "team", "rank")
 }
 
 func TestNewTableRejectsInvalidDeclarations(t *testing.T) {
-	tests := map[string]func(*TableDef[item]){
-		"empty name":              func(d *TableDef[item]) { d.Name = "" },
-		"no columns":              func(d *TableDef[item]) { d.Columns = nil },
-		"missing encode":          func(d *TableDef[item]) { d.Encode = nil },
-		"unknown pk":              func(d *TableDef[item]) { d.PrimaryKey = "nope" },
-		"unknown index column":    func(d *TableDef[item]) { d.Indexes = []IndexDef{{Columns: []string{"nope"}}} },
-		"empty index":             func(d *TableDef[item]) { d.Indexes = []IndexDef{{}} },
-		"autoinc without unique":  func(d *TableDef[item]) { d.PrimaryKey = ""; d.Indexes = nil },
-		"autoinc without setter":  func(d *TableDef[item]) { d.SetAutoInc = nil },
-		"schedule unknown column": func(d *TableDef[item]) { d.Schedule = &Schedule{Reducer: "r", AtColumn: "nope"} },
+	type noExported struct{ a int }
+	type badType struct{ N int }
+	type unknownOpt struct {
+		ID uint64 `stdb:"primary_kee"`
 	}
-	for name, mutate := range tests {
+	type twoPK struct {
+		A uint64 `stdb:"primary_key"`
+		B uint64 `stdb:"primary_key"`
+	}
+	type autoNoUnique struct {
+		ID uint64 `stdb:"auto_inc"`
+	}
+	type noScheduleCol struct{ ID uint64 }
+	tests := map[string]func() error{
+		"empty name":          func() error { _, _, err := buildTableSchema(reflect.TypeFor[item](), "", nil); return err },
+		"not a struct":        func() error { _, _, err := buildTableSchema(reflect.TypeFor[int](), "t", nil); return err },
+		"no exported fields":  func() error { _, _, err := buildTableSchema(reflect.TypeFor[noExported](), "t", nil); return err },
+		"unsupported type":    func() error { _, _, err := buildTableSchema(reflect.TypeFor[badType](), "t", nil); return err },
+		"unknown tag option":  func() error { _, _, err := buildTableSchema(reflect.TypeFor[unknownOpt](), "t", nil); return err },
+		"two primary keys":    func() error { _, _, err := buildTableSchema(reflect.TypeFor[twoPK](), "t", nil); return err },
+		"auto_inc w/o unique": func() error { _, _, err := buildTableSchema(reflect.TypeFor[autoNoUnique](), "t", nil); return err },
+		"unknown index col": func() error {
+			_, _, err := buildTableSchema(reflect.TypeFor[item](), "t", []TableOption{WithIndex("nope")})
+			return err
+		},
+		"schedule without column": func() error {
+			_, _, err := buildTableSchema(reflect.TypeFor[noScheduleCol](), "t", []TableOption{ScheduledBy("r")})
+			return err
+		},
+	}
+	for name, fn := range tests {
 		t.Run(name, func(t *testing.T) {
-			def := itemDef()
-			mutate(&def)
-			if _, err := buildTableSchema(def); err == nil {
+			if err := fn(); err == nil {
 				t.Fatal("expected an error")
 			}
 		})
+	}
+}
+
+func TestNewTablePanicsOnInvalidDeclaration(t *testing.T) {
+	resetRegistry()
+	t.Cleanup(resetRegistry)
+	defer func() {
+		if recover() == nil {
+			t.Fatal("expected a panic")
+		}
+	}()
+	NewTable[item]("")
+}
+
+func TestTagsBecomeIndexesAndKeys(t *testing.T) {
+	s, _, err := buildTableSchema(reflect.TypeFor[tagged](), "tagged", []TableOption{WithIndex("rank", "team")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, idx := range s.indexes {
+		names = append(names, idx.name)
+	}
+	if strings.Join(names, ",") != "tagged_id_idx_btree,tagged_team_idx_btree,tagged_rank_team_idx_btree" {
+		t.Fatalf("indexes = %v", names)
+	}
+	if s.primaryKey != 0 || !s.indexes[0].unique || s.indexes[1].unique {
+		t.Fatalf("primary key or uniqueness wrong: %+v", s)
 	}
 }
 
@@ -218,10 +281,25 @@ func TestIndexNameMatchesHostConvention(t *testing.T) {
 	}
 }
 
+type schedRow struct {
+	ID uint64 `stdb:"primary_key,auto_inc"`
+	At bsatn.ScheduleAt
+}
+
+func TestScheduledTableDetectsScheduleColumn(t *testing.T) {
+	s, _, err := buildTableSchema(reflect.TypeFor[schedRow](), "sched", []TableOption{ScheduledBy("run")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.schedule == nil || s.schedule.column != 1 || s.schedule.reducer != "run" {
+		t.Fatalf("schedule = %+v", s.schedule)
+	}
+}
+
 func TestEncodeModuleDefStructure(t *testing.T) {
 	resetRegistry()
 	t.Cleanup(resetRegistry)
-	NewTable(itemDef())
+	NewTable[item]("item")
 	ReducerNoArgs("ping", func(*ReducerContext) error { return nil })
 	OnInit(func(*ReducerContext) error { return nil })
 
@@ -251,8 +329,8 @@ func assertContains(t *testing.T, haystack []byte, needleHex, what string) {
 func TestValidateRegistryRejectsDuplicates(t *testing.T) {
 	resetRegistry()
 	t.Cleanup(resetRegistry)
-	NewTable(itemDef())
-	NewTable(itemDef())
+	NewTable[item]("item")
+	NewTable[item]("item")
 	if _, err := encodeModuleDef(); err == nil || !strings.Contains(err.Error(), "registered twice") {
 		t.Fatalf("err = %v, want duplicate table error", err)
 	}
@@ -261,24 +339,22 @@ func TestValidateRegistryRejectsDuplicates(t *testing.T) {
 func TestValidateRegistryRejectsScheduleWithoutReducer(t *testing.T) {
 	resetRegistry()
 	t.Cleanup(resetRegistry)
-	def := itemDef()
-	def.Schedule = &Schedule{Reducer: "missing", AtColumn: "name"}
-	NewTable(def)
+	NewTable[schedRow]("sched", ScheduledBy("missing"))
 	if _, err := encodeModuleDef(); err == nil || !strings.Contains(err.Error(), "unknown reducer") {
 		t.Fatalf("err = %v, want unknown reducer error", err)
 	}
 }
 
+type greet struct{ Name string }
+
 func TestDispatchDecodesArgumentsBeforeCallingReducer(t *testing.T) {
 	resetRegistry()
 	t.Cleanup(resetRegistry)
 	called := false
-	Reducer("greet", []Field{Col("name", String)},
-		func(r *bsatn.Reader) string { return r.String() },
-		func(_ *ReducerContext, name string) error {
-			called = name == "bob"
-			return nil
-		})
+	Reducer("greet", func(_ *ReducerContext, a greet) error {
+		called = a.Name == "bob"
+		return nil
+	})
 
 	w := bsatn.NewWriter(8)
 	w.String("bob")
@@ -296,6 +372,54 @@ func TestDispatchDecodesArgumentsBeforeCallingReducer(t *testing.T) {
 	}
 	if called {
 		t.Fatal("reducer ran despite bad arguments")
+	}
+}
+
+func TestReducerParamsComeFromStructFields(t *testing.T) {
+	resetRegistry()
+	t.Cleanup(resetRegistry)
+	type args struct {
+		UserID uint64
+		Note   *string `stdb:"name=memo"`
+	}
+	Reducer("note", func(*ReducerContext, args) error { return nil })
+	params := registry.reducers[0].params
+	if len(params) != 2 || params[0].name != "user_id" || params[1].name != "memo" || params[1].typ.kind != kindSum {
+		t.Fatalf("params = %+v", params)
+	}
+}
+
+func TestReducerPanicsOnNonStructArguments(t *testing.T) {
+	resetRegistry()
+	t.Cleanup(resetRegistry)
+	defer func() {
+		if recover() == nil {
+			t.Fatal("expected a panic")
+		}
+	}()
+	Reducer("bad", func(*ReducerContext, string) error { return nil })
+}
+
+func TestScheduledReducerRejectsOtherCallers(t *testing.T) {
+	resetRegistry()
+	host := newFakeHost()
+	host.identity = [32]byte{7}
+	t.Cleanup(installFakeHost(host))
+	t.Cleanup(resetRegistry)
+	tbl := NewTable[schedRow]("sched", ScheduledBy("run"))
+	var ran bool
+	ScheduledReducer("run", tbl, func(*ReducerContext, schedRow) error { ran = true; return nil })
+
+	if p := registry.reducers[0].params; len(p) != 1 || p[0].typ.kind != kindRef || p[0].name != "arg" {
+		t.Fatalf("scheduled reducer must take the table row by reference, got %+v", p)
+	}
+	row, _ := bsatn.Marshal(schedRow{})
+
+	if err := dispatchReducer(0, &ReducerContext{Sender: bsatn.Identity{1}}, row); err == nil || ran {
+		t.Fatalf("a client caller must be rejected, err = %v, ran = %v", err, ran)
+	}
+	if err := dispatchReducer(0, &ReducerContext{Sender: bsatn.Identity{7}}, row); err != nil || !ran {
+		t.Fatalf("the module itself must be accepted, err = %v, ran = %v", err, ran)
 	}
 }
 
@@ -356,10 +480,9 @@ func TestCallReducerReadsArgumentsFromSource(t *testing.T) {
 	host := newFakeHost()
 	t.Cleanup(installFakeHost(host))
 	t.Cleanup(resetRegistry)
+	type args struct{ N uint32 }
 	var got uint32
-	Reducer("n", []Field{Col("n", U32)},
-		func(r *bsatn.Reader) uint32 { return r.U32() },
-		func(_ *ReducerContext, n uint32) error { got = n; return nil })
+	Reducer("n", func(_ *ReducerContext, a args) error { got = a.N; return nil })
 	host.sources[9] = []byte{5, 0, 0, 0}
 
 	if code := callReducer(0, [4]uint64{}, 0, 0, 0, 9, 1); code != 0 || got != 5 {
@@ -387,7 +510,7 @@ func TestDescribeWritesModuleDefToSink(t *testing.T) {
 	host := newFakeHost()
 	t.Cleanup(installFakeHost(host))
 	t.Cleanup(resetRegistry)
-	NewTable(itemDef())
+	NewTable[item]("item")
 
 	describe(3)
 	if got := host.sinks[3]; len(got) == 0 || got[0] != rawModuleDefV10Tag {
@@ -405,7 +528,7 @@ func TestLogfFormatsMessage(t *testing.T) {
 }
 
 func TestErrnoMessages(t *testing.T) {
-	if msg := ErrNoSuchRow.Error(); !strings.Contains(msg, "no such row") && !strings.Contains(msg, "not found") {
+	if msg := ErrNoSuchRow.Error(); !strings.Contains(msg, "not found") {
 		t.Fatalf("message = %q", msg)
 	}
 	if msg := Errno(999).Error(); !strings.Contains(msg, "999") {
@@ -413,14 +536,34 @@ func TestErrnoMessages(t *testing.T) {
 	}
 }
 
-func TestTypeEncoding(t *testing.T) {
-	w := bsatn.NewWriter(32)
-	Option(Array(U8)).encode(w)
-	// Sum(1) tag, 2 variants: some(array(u8)), none(unit product).
-	want := "01" + "02000000" +
-		"00" + "04000000" + "736f6d65" + "03" + "07" + // some: array of u8
-		"00" + "04000000" + "6e6f6e65" + "02" + "00000000" // none: empty product
-	if got := hex.EncodeToString(w.Bytes()); got != want {
-		t.Fatalf("encoding = %s, want %s", got, want)
+func TestTypeDerivation(t *testing.T) {
+	type row struct {
+		Bytes []byte
+		Opt   *string
+		When  bsatn.Timestamp
+	}
+	typ, err := typeOf(reflect.TypeFor[row]())
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := bsatn.NewWriter(64)
+	typ.encode(w)
+	got := hex.EncodeToString(w.Bytes())
+	want := "02" + "03000000" + // product, 3 fields
+		"00" + "05000000" + hex.EncodeToString([]byte("bytes")) + "03" + "07" + // array of u8
+		"00" + "03000000" + hex.EncodeToString([]byte("opt")) + "01" + "02000000" + // option: sum, 2 variants
+		"00" + "04000000" + hex.EncodeToString([]byte("some")) + "04" + // some: string
+		"00" + "04000000" + hex.EncodeToString([]byte("none")) + "02" + "00000000" + // none: unit
+		"00" + "04000000" + hex.EncodeToString([]byte("when")) + "02" + "01000000" + // timestamp product
+		"00" + "25000000" + hex.EncodeToString([]byte("__timestamp_micros_since_unix_epoch__")) + "0c"
+	if got != want {
+		t.Fatalf("encoding = %s\n want     = %s", got, want)
+	}
+}
+
+func TestTypeDerivationRejectsUnsupported(t *testing.T) {
+	type bad struct{ N int }
+	if _, err := typeOf(reflect.TypeFor[bad]()); err == nil {
+		t.Fatal("expected an error for int")
 	}
 }

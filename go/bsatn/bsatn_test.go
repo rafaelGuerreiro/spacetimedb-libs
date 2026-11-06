@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"errors"
 	"math"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -245,5 +247,114 @@ func TestScheduleAtRejectsUnknownTag(t *testing.T) {
 	r.ScheduleAt()
 	if r.Err() == nil {
 		t.Fatal("expected an error for schedule_at tag 9")
+	}
+}
+
+type inner struct{ A uint16 }
+
+type sample struct {
+	ID      uint64 `stdb:"primary_key"`
+	Name    string
+	Tags    []string
+	Maybe   *int32
+	Missing *string
+	In      inner
+	Raw     []byte
+	Who     bsatn.Identity
+	At      bsatn.Timestamp
+	When    bsatn.ScheduleAt
+	Skipped string `stdb:"-"`
+	hidden  int
+}
+
+func TestMarshalRoundTripsStructs(t *testing.T) {
+	seven := int32(-7)
+	in := sample{
+		ID: 9, Name: "n", Tags: []string{"a", "b"}, Maybe: &seven, In: inner{3},
+		Raw: []byte{1, 2}, Who: bsatn.Identity{5}, At: 42,
+		When: bsatn.ScheduleAt{IsTime: true, Time: 8}, Skipped: "ignored", hidden: 1,
+	}
+	data, err := bsatn.Marshal(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := bsatn.Unmarshal[sample](data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.ID != 9 || out.Name != "n" || len(out.Tags) != 2 || out.Tags[1] != "b" || out.Maybe == nil || *out.Maybe != -7 ||
+		out.Missing != nil || out.In.A != 3 || !bytes.Equal(out.Raw, []byte{1, 2}) || out.Who[0] != 5 || out.At != 42 ||
+		!out.When.IsTime || out.When.Time != 8 {
+		t.Fatalf("round trip lost data: %+v", out)
+	}
+	if out.Skipped != "" || out.hidden != 0 {
+		t.Fatalf("skipped fields must not travel: %+v", out)
+	}
+}
+
+func TestMarshalGoldenBytes(t *testing.T) {
+	type row struct {
+		ID   uint16
+		Name string
+		Opt  *uint8
+	}
+	got, err := bsatn.Marshal(row{ID: 0x0102, Name: "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []byte{2, 1, 1, 0, 0, 0, 'x', 1} // u16, string, option none
+	if !bytes.Equal(got, want) {
+		t.Fatalf("got % x, want % x", got, want)
+	}
+}
+
+func TestUnmarshalRejectsBadInput(t *testing.T) {
+	if _, err := bsatn.Unmarshal[inner]([]byte{1}); !errors.Is(err, bsatn.ErrUnexpectedEOF) {
+		t.Fatalf("truncated: %v", err)
+	}
+	if _, err := bsatn.Unmarshal[inner]([]byte{1, 0, 9}); !errors.Is(err, bsatn.ErrTrailingData) {
+		t.Fatalf("trailing: %v", err)
+	}
+}
+
+func TestCheckTypeRejectsUnsupportedTypes(t *testing.T) {
+	type withInt struct{ N int }
+	type withMap struct{ M map[string]int }
+	type withArray struct{ A [3]uint32 }
+	for name, fn := range map[string]func() error{
+		"int":   func() error { _, err := bsatn.Marshal(withInt{}); return err },
+		"map":   func() error { _, err := bsatn.Marshal(withMap{}); return err },
+		"array": func() error { _, err := bsatn.Marshal(withArray{}); return err },
+	} {
+		if err := fn(); err == nil {
+			t.Errorf("%s: expected an error", name)
+		}
+	}
+}
+
+func TestStructFieldsNamesAndOptions(t *testing.T) {
+	type row struct {
+		UserID     uint64 `stdb:"primary_key,auto_inc"`
+		Display    string `stdb:"name=shown,unique"`
+		HTTPServer string
+	}
+	fields := bsatn.StructFields(reflect.TypeFor[row]())
+	names := []string{fields[0].Name, fields[1].Name, fields[2].Name}
+	if strings.Join(names, ",") != "user_id,shown,http_server" {
+		t.Fatalf("names = %v", names)
+	}
+	if !fields[0].Has("primary_key") || !fields[0].Has("auto_inc") || !fields[1].Has("unique") || fields[1].Has("name=shown") {
+		t.Fatalf("options wrong: %+v", fields)
+	}
+}
+
+func TestSnakeCase(t *testing.T) {
+	for in, want := range map[string]string{
+		"ID": "id", "Name": "name", "JoinedAt": "joined_at", "UserID": "user_id", "HTTPServer": "http_server",
+		"A1B": "a1_b", "x": "x",
+	} {
+		if got := bsatn.SnakeCase(in); got != want {
+			t.Errorf("SnakeCase(%q) = %q, want %q", in, got, want)
+		}
 	}
 }

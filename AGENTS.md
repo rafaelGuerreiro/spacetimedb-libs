@@ -38,8 +38,9 @@ go test -race ./...
 tinygo build -target=wasm-unknown -gc=conservative -o /tmp/players.wasm ./examples/players   # in go/bindings
 ```
 
-Go code follows the same rules as the Rust crates where they apply: no reflection or `any` in public APIs, errors
-carry context and wrap with `%w`, and each module depends only on what it uses.
+Go code follows the same rules as the Rust crates where they apply: public APIs are generic over struct types (no
+`any`), errors carry context and wrap with `%w`, and each module depends only on what it uses. Declaration mistakes in a
+module (bad tags, unsupported types) panic during init so the module fails to publish.
 
 ## Code style
 

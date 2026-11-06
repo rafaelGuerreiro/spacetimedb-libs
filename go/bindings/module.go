@@ -64,7 +64,7 @@ func encodeModuleDef() ([]byte, error) {
 	w.Tag(sectionTypespace)
 	w.ArrayLen(len(registry.tables))
 	for _, t := range registry.tables {
-		Product(t.columns...).encode(w)
+		product(t.columns...).encode(w)
 	}
 
 	w.Tag(sectionTypes)
@@ -107,8 +107,8 @@ func encodeModuleDef() ([]byte, error) {
 		for _, t := range scheduled {
 			w.None() // source_name
 			w.String(t.name)
-			w.U16(uint16(t.scheduleCol))
-			w.String(t.schedule.Reducer)
+			w.U16(uint16(t.schedule.column))
+			w.String(t.schedule.reducer)
 		}
 	}
 
@@ -144,8 +144,8 @@ func validateRegistry() error {
 		seenReducers[r.name] = true
 	}
 	for _, t := range scheduledTables() {
-		if !seenReducers[t.schedule.Reducer] {
-			return fmt.Errorf("spacetimedb: table %q is scheduled to run unknown reducer %q", t.name, t.schedule.Reducer)
+		if !seenReducers[t.schedule.reducer] {
+			return fmt.Errorf("spacetimedb: table %q is scheduled to run unknown reducer %q", t.name, t.schedule.reducer)
 		}
 	}
 	return nil

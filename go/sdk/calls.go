@@ -31,9 +31,24 @@ type SubscriptionError struct{ Message string }
 // Error implements error.
 func (e *SubscriptionError) Error() string { return "sdk: subscription error: " + e.Message }
 
-// CallReducer invokes a reducer with BSATN-encoded args and waits for the outcome.
+// CallReducer invokes a reducer and waits for the outcome. Args is a struct whose
+// exported fields are the reducer's parameters in order, like the Args type given
+// to bindings.Reducer on the server. Use struct{}{} for a reducer without parameters.
 // The cache already reflects the reducer's table changes when it returns.
-func (c *Connection) CallReducer(ctx context.Context, name string, args []byte) error {
+//
+//	err := sdk.CallReducer(ctx, conn, "add_player", AddPlayer{Name: "alice"})
+//
+// A reducer that ran and failed returns a *ReducerError.
+func CallReducer[Args any](ctx context.Context, c *Connection, name string, args Args) error {
+	encoded, err := bsatn.Marshal(args)
+	if err != nil {
+		return fmt.Errorf("sdk: encode arguments of reducer %q: %w", name, err)
+	}
+	return c.CallReducerRaw(ctx, name, encoded)
+}
+
+// CallReducerRaw is CallReducer for arguments that are already BSATN-encoded.
+func (c *Connection) CallReducerRaw(ctx context.Context, name string, args []byte) error {
 	msg, err := c.request(ctx, func(id uint32) []byte { return encodeCallReducer(id, name, args) })
 	if err != nil {
 		return fmt.Errorf("sdk: call reducer %q: %w", name, err)
@@ -60,9 +75,19 @@ func decodeReducerMessage(raw []byte) string {
 	return msg
 }
 
-// Query runs a one-off SQL query and returns the matching rows as raw BSATN per table.
-// Use DecodeRows to turn them into typed values.
-func (c *Connection) Query(ctx context.Context, sql string) (map[string][][]byte, error) {
+// Query runs a one-off SQL query and decodes the rows of the named table.
+//
+//	players, err := sdk.Query[Player](ctx, conn, "player", "SELECT * FROM player WHERE name = 'alice'")
+func Query[T any](ctx context.Context, c *Connection, table, sql string) ([]T, error) {
+	rows, err := c.QueryRaw(ctx, sql)
+	if err != nil {
+		return nil, err
+	}
+	return DecodeRows[T](rows[table])
+}
+
+// QueryRaw runs a one-off SQL query and returns the matching rows as raw BSATN per table.
+func (c *Connection) QueryRaw(ctx context.Context, sql string) (map[string][][]byte, error) {
 	msg, err := c.request(ctx, func(id uint32) []byte { return encodeOneOffQuery(id, sql) })
 	if err != nil {
 		return nil, fmt.Errorf("sdk: query %q: %w", sql, err)

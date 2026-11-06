@@ -17,29 +17,27 @@ import (
 	"github.com/rafaelGuerreiro/spacetimedb-libs/go/sdk"
 )
 
-type player struct {
+type Player struct {
 	ID       uint64
 	Name     string
 	JoinedAt bsatn.Timestamp
 	Owner    bsatn.Identity
 }
 
-func decodePlayer(r *bsatn.Reader) player {
-	return player{ID: r.U64(), Name: r.String(), JoinedAt: r.Timestamp(), Owner: r.Identity()}
-}
+type AddPlayer struct{ Name string }
 
 func main() {
 	host := flag.String("host", "http://localhost:3000", "SpacetimeDB server URL")
 	db := flag.String("db", "players", "database name or identity")
-	name := flag.String("add", "", "if set, call add_player with this name, then exit")
+	add := flag.String("add", "", "if set, call add_player with this name, then exit")
 	flag.Parse()
 
-	if err := run(*host, *db, *name); err != nil {
+	if err := run(*host, *db, *add); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func run(host, db, addName string) error {
+func run(host, db, add string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 
@@ -50,18 +48,19 @@ func run(host, db, addName string) error {
 	defer conn.Close()
 	fmt.Println("connected as", conn.Identity())
 
-	players := sdk.NewTable(conn, "player", decodePlayer)
-	players.OnInsert(func(p player) { fmt.Printf("+ player %d %q\n", p.ID, p.Name) })
-	players.OnDelete(func(p player) { fmt.Printf("- player %d %q\n", p.ID, p.Name) })
+	players, err := sdk.NewTable[Player](conn, "player")
+	if err != nil {
+		return err
+	}
+	players.OnInsert(func(p Player) { fmt.Printf("+ player %d %q\n", p.ID, p.Name) })
+	players.OnDelete(func(p Player) { fmt.Printf("- player %d %q\n", p.ID, p.Name) })
 
 	if _, err := conn.Subscribe(ctx, "SELECT * FROM player"); err != nil {
 		return err
 	}
 
-	if addName != "" {
-		args := bsatn.NewWriter(16)
-		args.String(addName)
-		if err := conn.CallReducer(ctx, "add_player", args.Bytes()); err != nil {
+	if add != "" {
+		if err := sdk.CallReducer(ctx, conn, "add_player", AddPlayer{Name: add}); err != nil {
 			return err
 		}
 		time.Sleep(100 * time.Millisecond) // let the callback goroutine print

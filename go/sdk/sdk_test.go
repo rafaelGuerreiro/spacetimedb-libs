@@ -23,7 +23,14 @@ type player struct {
 	Name string
 }
 
-func decodePlayer(r *bsatn.Reader) player { return player{ID: r.U64(), Name: r.String()} }
+func newPlayers(t *testing.T, conn *Connection) *Table[player] {
+	t.Helper()
+	players, err := NewTable[player](conn, "player")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return players
+}
 
 func encodePlayer(p player) []byte {
 	w := bsatn.NewWriter(16)
@@ -260,7 +267,7 @@ func TestSubscribePopulatesCacheAndFiresOnInsert(t *testing.T) {
 		s.waitClose()
 	})
 	conn := connect(t, srv, "")
-	players := NewTable(conn, "player", decodePlayer)
+	players := newPlayers(t, conn)
 	inserted := make(chan player, 4)
 	players.OnInsert(func(p player) { inserted <- p })
 
@@ -285,7 +292,7 @@ func TestTransactionUpdateDeliversDeletesAndInserts(t *testing.T) {
 		s.waitClose()
 	})
 	conn := connect(t, srv, "")
-	players := NewTable(conn, "player", decodePlayer)
+	players := newPlayers(t, conn)
 	events := make(chan string, 8)
 	players.OnInsert(func(p player) { events <- "insert " + p.Name })
 	players.OnDelete(func(p player) { events <- "delete " + p.Name })
@@ -318,7 +325,7 @@ func TestOverlappingSubscriptionsAreReferenceCounted(t *testing.T) {
 		s.waitClose()
 	})
 	conn := connect(t, srv, "")
-	players := NewTable(conn, "player", decodePlayer)
+	players := newPlayers(t, conn)
 	var inserts, deletes int
 	deleted := make(chan struct{}, 2)
 	players.OnInsert(func(player) { inserts++ })
@@ -346,9 +353,9 @@ func TestCallReducerOutcomes(t *testing.T) {
 		s.waitClose()
 	})
 	conn := connect(t, srv, "")
-	players := NewTable(conn, "player", decodePlayer)
+	players := newPlayers(t, conn)
 
-	if err := conn.CallReducer(context.Background(), "add_player", nil); err != nil {
+	if err := conn.CallReducerRaw(context.Background(), "add_player", nil); err != nil {
 		t.Fatalf("ok reducer: %v", err)
 	}
 	if players.Count() != 1 {
@@ -356,11 +363,11 @@ func TestCallReducerOutcomes(t *testing.T) {
 	}
 
 	var rerr *ReducerError
-	err := conn.CallReducer(context.Background(), "add_player", nil)
+	err := conn.CallReducerRaw(context.Background(), "add_player", nil)
 	if !errors.As(err, &rerr) || rerr.Message != "name taken" || rerr.Internal {
 		t.Fatalf("err = %v, want a ReducerError with the module's message", err)
 	}
-	err = conn.CallReducer(context.Background(), "add_player", nil)
+	err = conn.CallReducerRaw(context.Background(), "add_player", nil)
 	if !errors.As(err, &rerr) || rerr.Message != "wasm trapped" || !rerr.Internal {
 		t.Fatalf("err = %v, want an internal ReducerError", err)
 	}
@@ -388,7 +395,7 @@ func TestCallReducerSendsNameAndArguments(t *testing.T) {
 		s.waitClose()
 	})
 	conn := connect(t, srv, "")
-	if err := conn.CallReducer(context.Background(), "rename", []byte{1, 2, 3}); err != nil {
+	if err := conn.CallReducerRaw(context.Background(), "rename", []byte{1, 2, 3}); err != nil {
 		t.Fatal(err)
 	}
 	c := waitFor(t, got, "reducer call")
@@ -449,15 +456,11 @@ func TestQueryReturnsRowsAndErrors(t *testing.T) {
 		s.waitClose()
 	})
 	conn := connect(t, srv, "")
-	rows, err := conn.Query(context.Background(), "SELECT * FROM player")
-	if err != nil {
-		t.Fatal(err)
+	got, err := Query[player](context.Background(), conn, "player", "SELECT * FROM player")
+	if err != nil || len(got) != 1 || got[0].Name != "eve" {
+		t.Fatalf("rows = %v, %v", got, err)
 	}
-	decoded, err := DecodeRows(rows["player"], decodePlayer)
-	if err != nil || len(decoded) != 1 || decoded[0].Name != "eve" {
-		t.Fatalf("rows = %v, %v", decoded, err)
-	}
-	if _, err := conn.Query(context.Background(), "bad"); err == nil || !strings.Contains(err.Error(), "syntax error") {
+	if _, err := conn.QueryRaw(context.Background(), "bad"); err == nil || !strings.Contains(err.Error(), "syntax error") {
 		t.Fatalf("err = %v, want syntax error", err)
 	}
 }
@@ -467,7 +470,7 @@ func TestRequestHonorsContextCancellation(t *testing.T) {
 	conn := connect(t, srv, "")
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
-	err := conn.CallReducer(ctx, "never_answered", nil)
+	err := conn.CallReducerRaw(ctx, "never_answered", nil)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("err = %v, want DeadlineExceeded", err)
 	}
@@ -479,7 +482,7 @@ func TestServerDisconnectFailsPendingAndFutureCalls(t *testing.T) {
 		s.ws.CloseNow()
 	})
 	conn := connect(t, srv, "")
-	err := conn.CallReducer(context.Background(), "x", nil)
+	err := conn.CallReducerRaw(context.Background(), "x", nil)
 	if !errors.Is(err, ErrClosed) {
 		t.Fatalf("err = %v, want ErrClosed", err)
 	}
@@ -487,7 +490,7 @@ func TestServerDisconnectFailsPendingAndFutureCalls(t *testing.T) {
 	if conn.Err() == nil {
 		t.Fatal("Err() should explain an unexpected disconnect")
 	}
-	if err := conn.CallReducer(context.Background(), "y", nil); !errors.Is(err, ErrClosed) {
+	if err := conn.CallReducerRaw(context.Background(), "y", nil); !errors.Is(err, ErrClosed) {
 		t.Fatalf("later call err = %v, want ErrClosed", err)
 	}
 }
@@ -513,7 +516,7 @@ func TestRowDecodeFailureEndsConnection(t *testing.T) {
 		s.waitClose()
 	})
 	conn := connect(t, srv, "")
-	NewTable(conn, "player", decodePlayer)
+	newPlayers(t, conn)
 	if _, err := conn.Subscribe(context.Background(), "SELECT * FROM player"); err != nil {
 		t.Fatal(err)
 	}
@@ -645,5 +648,58 @@ func TestEncodeCallReducerLayout(t *testing.T) {
 func TestDecodeReducerMessageFallsBackToHex(t *testing.T) {
 	if got := decodeReducerMessage([]byte{0xff, 0xff}); got != "ffff" {
 		t.Fatalf("got %q, want hex of the raw bytes", got)
+	}
+}
+
+type renameArgs struct {
+	ID   uint64
+	Name string
+}
+
+func TestCallReducerEncodesStructArguments(t *testing.T) {
+	got := make(chan renameArgs, 1)
+	srv, _ := startServer(t, func(s *serverConn) {
+		_, id, r := s.recv()
+		r.U8() // flags
+		if name := r.String(); name != "rename_player" {
+			t.Errorf("reducer = %q", name)
+		}
+		args, err := bsatn.Unmarshal[renameArgs](r.ByteSlice())
+		if err != nil {
+			t.Errorf("decode args: %v", err)
+		}
+		got <- args
+		w := bsatn.NewWriter(16)
+		w.Tag(serverReducerResult)
+		w.U32(id)
+		w.Timestamp(0)
+		w.Tag(reducerOutcomeOkEmpty)
+		s.send(w.Bytes())
+		s.waitClose()
+	})
+	conn := connect(t, srv, "")
+	if err := CallReducer(context.Background(), conn, "rename_player", renameArgs{ID: 3, Name: "zed"}); err != nil {
+		t.Fatal(err)
+	}
+	if a := waitFor(t, got, "reducer args"); a != (renameArgs{ID: 3, Name: "zed"}) {
+		t.Fatalf("args = %+v", a)
+	}
+}
+
+func TestCallReducerRejectsUnencodableArguments(t *testing.T) {
+	srv, _ := startServer(t, func(s *serverConn) { s.waitClose() })
+	conn := connect(t, srv, "")
+	type bad struct{ N int }
+	if err := CallReducer(context.Background(), conn, "x", bad{}); err == nil {
+		t.Fatal("expected an encode error for int")
+	}
+}
+
+func TestNewTableRejectsUnsupportedRowType(t *testing.T) {
+	srv, _ := startServer(t, func(s *serverConn) { s.waitClose() })
+	conn := connect(t, srv, "")
+	type bad struct{ M map[string]int }
+	if _, err := NewTable[bad](conn, "bad"); err == nil {
+		t.Fatal("expected an error for a map column")
 	}
 }

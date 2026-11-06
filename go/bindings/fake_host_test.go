@@ -14,6 +14,7 @@ type fakeHost struct {
 	indexIDs map[string]indexID
 	rows     map[tableID][][]byte
 	nextID   uint64
+	identity [32]byte
 
 	sources map[uint32][]byte
 	sinks   map[uint32][]byte
@@ -149,5 +150,7 @@ func (h *fakeHost) writeSink(sink uint32, data []byte) error {
 	h.sinks[sink] = append(h.sinks[sink], data...)
 	return nil
 }
+
+func (h *fakeHost) moduleIdentity() [32]byte { return h.identity }
 
 func (h *fakeHost) log(_ LogLevel, message string) { h.logs = append(h.logs, message) }

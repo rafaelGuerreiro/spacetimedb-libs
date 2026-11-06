@@ -3,77 +3,274 @@ package bindings
 import (
 	"errors"
 	"fmt"
+	"reflect"
 
 	"github.com/rafaelGuerreiro/spacetimedb-libs/go/bsatn"
 )
 
-// Access controls who can read a table through client subscriptions.
-type Access uint8
-
+// Struct tag options on row fields, e.g. `stdb:"primary_key,auto_inc"`:
+//
+//	primary_key   the primary key; implies a unique index
+//	unique        a unique index on this column
+//	index         a BTree index on this column
+//	auto_inc      the host fills the column when it is zero on insert (needs primary_key or unique)
+//	name=foo      column name, instead of the snake_case Go field name
+//	-             skip the field
 const (
-	// Private tables are only visible to the module itself.
-	Private Access = iota
-	// Public tables can be subscribed to by any client.
-	Public
+	optPrimaryKey = "primary_key"
+	optUnique     = "unique"
+	optIndex      = "index"
+	optAutoInc    = "auto_inc"
 )
 
-// IndexDef declares a BTree index over one or more columns.
+// TableOption configures NewTable.
+type TableOption func(*tableConfig)
+
+type tableConfig struct {
+	public     bool
+	extra      []IndexDef
+	scheduleBy string
+}
+
+// IndexDef declares an index over one or more columns, named as in the row struct's
+// column names (snake_case Go names unless overridden with `name=`).
 type IndexDef struct {
-	// Columns are the indexed column names, in key order.
 	Columns []string
-	// Unique adds a unique constraint on the columns.
-	Unique bool
+	Unique  bool
 }
 
-// Schedule turns a table into a schedule queue: rows are inserted by the module,
-// and the named reducer runs when the row's schedule column comes due.
-type Schedule struct {
-	// Reducer is the name of the reducer to run. It receives the row as its only argument.
-	Reducer string
-	// AtColumn is the column of type ScheduleAtType.
-	AtColumn string
+// Public lets any client subscribe to the table. Tables are private by default.
+func Public() TableOption { return func(c *tableConfig) { c.public = true } }
+
+// WithIndex adds a BTree index over columns, for multi-column indexes.
+// Single-column indexes are easier to declare with the `index` struct tag.
+func WithIndex(columns ...string) TableOption {
+	return func(c *tableConfig) { c.extra = append(c.extra, IndexDef{Columns: columns}) }
 }
 
-// TableDef declares a table and how to convert its rows.
-type TableDef[T any] struct {
-	// Name is the table name used verbatim by the host and clients. By convention it is snake_case.
-	Name    string
-	Access  Access
-	Columns []Field
-	// PrimaryKey optionally names the primary key column. It implies a unique index.
-	PrimaryKey string
-	// AutoInc optionally names an integer column the host fills when it is zero on insert.
-	// The column must also be unique, for example by being the primary key.
-	AutoInc string
-	Indexes []IndexDef
-	// Schedule optionally makes this a scheduled table.
-	Schedule *Schedule
-	// Encode writes row as BSATN, fields in Columns order.
-	Encode func(w *bsatn.Writer, row T)
-	// Decode reads one row. It must report failures through r, which the caller checks.
-	Decode func(r *bsatn.Reader) T
-	// SetAutoInc stores the value the host generated for the AutoInc column into row.
-	// It reads exactly one value of the column's type from r. Required when AutoInc is set.
-	SetAutoInc func(row *T, r *bsatn.Reader)
+// WithUniqueIndex adds a unique BTree index over columns.
+func WithUniqueIndex(columns ...string) TableOption {
+	return func(c *tableConfig) { c.extra = append(c.extra, IndexDef{Columns: columns, Unique: true}) }
+}
+
+// ScheduledBy makes the table a schedule queue: the host runs reducer when a row's
+// bsatn.ScheduleAt column comes due. The row struct needs exactly one such column.
+// Register the reducer with ScheduledReducer.
+func ScheduledBy(reducer string) TableOption {
+	return func(c *tableConfig) { c.scheduleBy = reducer }
 }
 
 // tableSchema is the type-erased part of a table the module definition needs.
 type tableSchema struct {
-	name        string
-	public      bool
-	columns     []Field
-	primaryKey  int // -1 when none
-	autoInc     int // -1 when none
-	indexes     []indexSchema
-	schedule    *Schedule
-	scheduleCol int
-	typeRef     uint32 // position of the row type in the module typespace
+	name       string
+	public     bool
+	columns    []algField
+	primaryKey int // column index, or -1
+	autoInc    int // column index, or -1
+	indexes    []indexSchema
+	schedule   *scheduleSchema
+	typeRef    uint32 // position of the row type in the module typespace
+}
+
+type scheduleSchema struct {
+	reducer string
+	column  int
 }
 
 type indexSchema struct {
 	columns []int
 	unique  bool
 	name    string // canonical name used with index_id_from_name
+}
+
+// Table is a typed handle to a table declared with NewTable.
+type Table[T any] struct {
+	schema       *tableSchema
+	fields       []bsatn.FieldInfo
+	autoIncField int // position in fields, or -1
+	id           tableID
+	idOK         bool
+}
+
+// NewTable declares a table whose rows are the exported fields of struct T, in order,
+// and returns its handle. Call it from a package-level var initializer or init function.
+// An invalid declaration panics, because the module must not publish with a broken schema.
+//
+//	type Player struct {
+//		ID   uint64 `stdb:"primary_key,auto_inc"`
+//		Name string `stdb:"unique"`
+//	}
+//	var players = bindings.NewTable[Player]("player", bindings.Public())
+func NewTable[T any](name string, opts ...TableOption) *Table[T] {
+	schema, fields, err := buildTableSchema(reflect.TypeFor[T](), name, opts)
+	if err != nil {
+		panic(err.Error())
+	}
+	t := &Table[T]{schema: schema, fields: fields, autoIncField: -1}
+	if schema.autoInc >= 0 {
+		t.autoIncField = schema.autoInc
+	}
+	schema.typeRef = uint32(len(registry.tables))
+	registry.tables = append(registry.tables, schema)
+	return t
+}
+
+func buildTableSchema(rowType reflect.Type, name string, opts []TableOption) (*tableSchema, []bsatn.FieldInfo, error) {
+	if name == "" {
+		return nil, nil, errors.New("spacetimedb: table name must not be empty")
+	}
+	if rowType.Kind() != reflect.Struct {
+		return nil, nil, fmt.Errorf("spacetimedb: table %q row type %s must be a struct", name, rowType)
+	}
+	var cfg tableConfig
+	for _, opt := range opts {
+		opt(&cfg)
+	}
+	fields := bsatn.StructFields(rowType)
+	if len(fields) == 0 {
+		return nil, nil, fmt.Errorf("spacetimedb: table %q row type %s has no exported fields", name, rowType)
+	}
+	s := &tableSchema{name: name, public: cfg.public, primaryKey: -1, autoInc: -1}
+	for _, f := range fields {
+		ft, err := typeOf(f.Type)
+		if err != nil {
+			return nil, nil, fmt.Errorf("spacetimedb: table %q column %q: %w", name, f.Name, err)
+		}
+		s.columns = append(s.columns, algField{name: f.Name, typ: ft})
+	}
+
+	defs, err := indexDefsFromTags(name, fields)
+	if err != nil {
+		return nil, nil, err
+	}
+	for i, f := range fields {
+		if f.Has(optPrimaryKey) {
+			if s.primaryKey >= 0 {
+				return nil, nil, fmt.Errorf("spacetimedb: table %q has more than one primary_key column", name)
+			}
+			s.primaryKey = i
+		}
+	}
+	defs = append(defs, cfg.extra...)
+	if err := s.addIndexes(defs); err != nil {
+		return nil, nil, err
+	}
+	if err := s.setAutoInc(fields); err != nil {
+		return nil, nil, err
+	}
+	if err := s.setSchedule(fields, cfg.scheduleBy); err != nil {
+		return nil, nil, err
+	}
+	return s, fields, nil
+}
+
+func indexDefsFromTags(table string, fields []bsatn.FieldInfo) ([]IndexDef, error) {
+	var defs []IndexDef
+	for _, f := range fields {
+		unique := f.Has(optUnique) || f.Has(optPrimaryKey)
+		switch {
+		case unique:
+			defs = append(defs, IndexDef{Columns: []string{f.Name}, Unique: true})
+		case f.Has(optIndex):
+			defs = append(defs, IndexDef{Columns: []string{f.Name}})
+		}
+		for _, o := range f.Options {
+			switch o {
+			case optPrimaryKey, optUnique, optIndex, optAutoInc:
+			default:
+				return nil, fmt.Errorf("spacetimedb: table %q column %q has unknown stdb tag option %q", table, f.Name, o)
+			}
+		}
+	}
+	return defs, nil
+}
+
+func (s *tableSchema) columnIndex(name string) (int, error) {
+	for i, c := range s.columns {
+		if c.name == name {
+			return i, nil
+		}
+	}
+	return 0, fmt.Errorf("spacetimedb: table %q has no column %q", s.name, name)
+}
+
+func (s *tableSchema) addIndexes(defs []IndexDef) error {
+	for _, d := range defs {
+		if len(d.Columns) == 0 {
+			return fmt.Errorf("spacetimedb: table %q has an index with no columns", s.name)
+		}
+		cols := make([]int, len(d.Columns))
+		for i, n := range d.Columns {
+			c, err := s.columnIndex(n)
+			if err != nil {
+				return err
+			}
+			cols[i] = c
+		}
+		name := IndexName(s.name, d.Columns...)
+		if existing := s.findIndex(name); existing != nil {
+			existing.unique = existing.unique || d.Unique
+			continue
+		}
+		s.indexes = append(s.indexes, indexSchema{columns: cols, unique: d.Unique, name: name})
+	}
+	return nil
+}
+
+func (s *tableSchema) findIndex(name string) *indexSchema {
+	for i := range s.indexes {
+		if s.indexes[i].name == name {
+			return &s.indexes[i]
+		}
+	}
+	return nil
+}
+
+func (s *tableSchema) setAutoInc(fields []bsatn.FieldInfo) error {
+	for i, f := range fields {
+		if !f.Has(optAutoInc) {
+			continue
+		}
+		if s.autoInc >= 0 {
+			return fmt.Errorf("spacetimedb: table %q has more than one auto_inc column", s.name)
+		}
+		if !s.hasUniqueIndexOn(i) {
+			return fmt.Errorf("spacetimedb: auto_inc column %q of table %q must also be primary_key or unique", f.Name, s.name)
+		}
+		s.autoInc = i
+	}
+	return nil
+}
+
+func (s *tableSchema) hasUniqueIndexOn(col int) bool {
+	for _, idx := range s.indexes {
+		if idx.unique && len(idx.columns) == 1 && idx.columns[0] == col {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *tableSchema) setSchedule(fields []bsatn.FieldInfo, reducer string) error {
+	if reducer == "" {
+		return nil
+	}
+	at := reflect.TypeFor[bsatn.ScheduleAt]()
+	col := -1
+	for i, f := range fields {
+		if f.Type != at {
+			continue
+		}
+		if col >= 0 {
+			return fmt.Errorf("spacetimedb: scheduled table %q has more than one bsatn.ScheduleAt column", s.name)
+		}
+		col = i
+	}
+	if col < 0 {
+		return fmt.Errorf("spacetimedb: scheduled table %q needs a bsatn.ScheduleAt column", s.name)
+	}
+	s.schedule = &scheduleSchema{reducer: reducer, column: col}
+	return nil
 }
 
 func (t *tableSchema) encode(w *bsatn.Writer, typeRef uint32) {
@@ -139,121 +336,6 @@ func writeColList(w *bsatn.Writer, cols []int) {
 	}
 }
 
-// Table is a typed handle to a table declared with NewTable.
-type Table[T any] struct {
-	schema *tableSchema
-	def    TableDef[T]
-	id     tableID
-	idOK   bool
-}
-
-// NewTable registers a table in the module definition and returns its handle.
-// Call it from a package-level var initializer or init function.
-// Invalid declarations panic, because they are programmer errors that must fail module publishing.
-func NewTable[T any](def TableDef[T]) *Table[T] {
-	schema, err := buildTableSchema(def)
-	if err != nil {
-		panic(err.Error())
-	}
-	schema.typeRef = uint32(len(registry.tables))
-	registry.tables = append(registry.tables, schema)
-	return &Table[T]{schema: schema, def: def}
-}
-
-func buildTableSchema[T any](def TableDef[T]) (*tableSchema, error) {
-	if def.Name == "" {
-		return nil, errors.New("spacetimedb: table name must not be empty")
-	}
-	if def.Encode == nil || def.Decode == nil {
-		return nil, fmt.Errorf("spacetimedb: table %q needs Encode and Decode", def.Name)
-	}
-	if def.AutoInc != "" && def.SetAutoInc == nil {
-		return nil, fmt.Errorf("spacetimedb: table %q has an AutoInc column and needs SetAutoInc", def.Name)
-	}
-	if len(def.Columns) == 0 {
-		return nil, fmt.Errorf("spacetimedb: table %q needs at least one column", def.Name)
-	}
-	s := &tableSchema{
-		name:        def.Name,
-		public:      def.Access == Public,
-		columns:     def.Columns,
-		primaryKey:  -1,
-		autoInc:     -1,
-		schedule:    def.Schedule,
-		scheduleCol: -1,
-	}
-	colIndex := func(name string) (int, error) {
-		for i, c := range def.Columns {
-			if c.Name == name {
-				return i, nil
-			}
-		}
-		return 0, fmt.Errorf("spacetimedb: table %q has no column %q", def.Name, name)
-	}
-
-	if def.PrimaryKey != "" {
-		pk, err := colIndex(def.PrimaryKey)
-		if err != nil {
-			return nil, err
-		}
-		s.primaryKey = pk
-		s.indexes = append(s.indexes, newIndexSchema(def.Name, []int{pk}, true, []string{def.PrimaryKey}))
-	}
-	for _, idx := range def.Indexes {
-		cols, err := resolveColumns(colIndex, idx.Columns)
-		if err != nil {
-			return nil, err
-		}
-		s.indexes = append(s.indexes, newIndexSchema(def.Name, cols, idx.Unique, idx.Columns))
-	}
-	if def.AutoInc != "" {
-		ai, err := colIndex(def.AutoInc)
-		if err != nil {
-			return nil, err
-		}
-		if !s.hasUniqueIndexOn(ai) {
-			return nil, fmt.Errorf("spacetimedb: auto-increment column %q of table %q must have a unique index", def.AutoInc, def.Name)
-		}
-		s.autoInc = ai
-	}
-	if def.Schedule != nil {
-		col, err := colIndex(def.Schedule.AtColumn)
-		if err != nil {
-			return nil, err
-		}
-		s.scheduleCol = col
-	}
-	return s, nil
-}
-
-func resolveColumns(colIndex func(string) (int, error), names []string) ([]int, error) {
-	if len(names) == 0 {
-		return nil, errors.New("spacetimedb: index needs at least one column")
-	}
-	cols := make([]int, len(names))
-	for i, n := range names {
-		c, err := colIndex(n)
-		if err != nil {
-			return nil, err
-		}
-		cols[i] = c
-	}
-	return cols, nil
-}
-
-func newIndexSchema(table string, cols []int, unique bool, names []string) indexSchema {
-	return indexSchema{columns: cols, unique: unique, name: IndexName(table, names...)}
-}
-
-func (s *tableSchema) hasUniqueIndexOn(col int) bool {
-	for _, idx := range s.indexes {
-		if idx.unique && len(idx.columns) == 1 && idx.columns[0] == col {
-			return true
-		}
-	}
-	return false
-}
-
 // IndexName returns the canonical name SpacetimeDB gives a BTree index.
 func IndexName(table string, columns ...string) string {
 	name := table + "_"
@@ -281,7 +363,7 @@ func (t *Table[T]) tableID() (tableID, error) {
 	return id, nil
 }
 
-// Insert adds row and returns it as stored, with the auto-increment column populated.
+// Insert adds row and returns it as stored, with the auto_inc column populated.
 // A violated unique constraint returns an error matching ErrUniqueAlreadyExists.
 func (t *Table[T]) Insert(row T) (T, error) {
 	var zero T
@@ -289,23 +371,28 @@ func (t *Table[T]) Insert(row T) (T, error) {
 	if err != nil {
 		return zero, err
 	}
-	w := bsatn.NewWriter(64)
-	t.def.Encode(w, row)
-	generated, err := sys.insert(id, w.Bytes())
+	encoded, err := bsatn.Marshal(row)
+	if err != nil {
+		return zero, fmt.Errorf("spacetimedb: encode row for %q: %w", t.schema.name, err)
+	}
+	generated, err := sys.insert(id, encoded)
 	if err != nil {
 		return zero, fmt.Errorf("spacetimedb: insert into %q: %w", t.schema.name, err)
 	}
 	return t.applyGenerated(row, generated)
 }
 
-// applyGenerated merges host-generated sequence values into row. For inserts and
+// applyGenerated stores host-generated sequence values into row. For inserts and
 // updates the host writes back only those values, not the whole row, and none at all
-// when the auto-increment column already held a value.
+// when the auto_inc column already held a value.
 func (t *Table[T]) applyGenerated(row T, generated []byte) (T, error) {
 	r := bsatn.NewReader(generated)
-	// The host skips generation when the caller supplied a non-zero value, leaving nothing to read.
-	if t.schema.autoInc >= 0 && r.Remaining() > 0 {
-		t.def.SetAutoInc(&row, r)
+	if t.autoIncField >= 0 && r.Remaining() > 0 {
+		field := reflect.ValueOf(&row).Elem().Field(t.fields[t.autoIncField].Index)
+		if err := bsatn.DecodeValue(r, field); err != nil {
+			var zero T
+			return zero, fmt.Errorf("spacetimedb: read generated column of %q: %w", t.schema.name, err)
+		}
 	}
 	r.ExpectEOF()
 	if err := r.Err(); err != nil {
@@ -345,126 +432,11 @@ func (t *Table[T]) decodeMany(data []byte) ([]T, error) {
 	r := bsatn.NewReader(data)
 	var rows []T
 	for r.Remaining() > 0 {
-		row := t.def.Decode(r)
-		if err := r.Err(); err != nil {
+		row, err := bsatn.Decode[T](r)
+		if err != nil {
 			return nil, fmt.Errorf("spacetimedb: decode row %d of %q: %w", len(rows), t.schema.name, err)
 		}
 		rows = append(rows, row)
 	}
 	return rows, nil
 }
-
-// Index is a typed handle to a BTree index, keyed by K.
-type Index[T, K any] struct {
-	table     *Table[T]
-	schema    indexSchema
-	encodeKey func(w *bsatn.Writer, key K)
-	id        indexID
-	idOK      bool
-}
-
-// NewIndex returns a handle for an index declared in TableDef (or implied by PrimaryKey).
-// columns must match the declaration exactly. encodeKey writes the key columns in order,
-// without a length prefix.
-func NewIndex[T, K any](table *Table[T], columns []string, encodeKey func(w *bsatn.Writer, key K)) *Index[T, K] {
-	name := IndexName(table.schema.name, columns...)
-	for _, idx := range table.schema.indexes {
-		if idx.name == name {
-			return &Index[T, K]{table: table, schema: idx, encodeKey: encodeKey}
-		}
-	}
-	panic(fmt.Sprintf("spacetimedb: table %q has no index on columns %v", table.schema.name, columns))
-}
-
-func (i *Index[T, K]) indexID() (indexID, error) {
-	if i.idOK {
-		return i.id, nil
-	}
-	id, err := sys.indexIDFromName(i.schema.name)
-	if err != nil {
-		return 0, fmt.Errorf("spacetimedb: look up index %q: %w", i.schema.name, err)
-	}
-	i.id, i.idOK = id, true
-	return id, nil
-}
-
-func (i *Index[T, K]) point(key K) []byte {
-	w := bsatn.NewWriter(16)
-	i.encodeKey(w, key)
-	return w.Bytes()
-}
-
-// Filter returns all rows whose key equals key.
-func (i *Index[T, K]) Filter(key K) ([]T, error) {
-	id, err := i.indexID()
-	if err != nil {
-		return nil, err
-	}
-	data, err := sys.scanIndexPoint(id, i.point(key))
-	if err != nil {
-		return nil, fmt.Errorf("spacetimedb: scan index %q: %w", i.schema.name, err)
-	}
-	return i.table.decodeMany(data)
-}
-
-// Find returns the row whose key equals key, and whether one exists.
-// It is meant for unique indexes and fails if more than one row matches.
-func (i *Index[T, K]) Find(key K) (T, bool, error) {
-	var zero T
-	rows, err := i.Filter(key)
-	if err != nil {
-		return zero, false, err
-	}
-	switch len(rows) {
-	case 0:
-		return zero, false, nil
-	case 1:
-		return rows[0], true, nil
-	default:
-		return zero, false, fmt.Errorf("spacetimedb: index %q matched %d rows, expected at most one", i.schema.name, len(rows))
-	}
-}
-
-// Delete removes all rows whose key equals key and returns how many were removed.
-func (i *Index[T, K]) Delete(key K) (uint32, error) {
-	id, err := i.indexID()
-	if err != nil {
-		return 0, err
-	}
-	n, err := sys.deleteByIndexPoint(id, i.point(key))
-	if err != nil {
-		return 0, fmt.Errorf("spacetimedb: delete from index %q: %w", i.schema.name, err)
-	}
-	return n, nil
-}
-
-// Update replaces the row that has the same key as row. The index must be unique.
-// It returns ErrNoSuchRow when no row matches.
-func (i *Index[T, K]) Update(row T) (T, error) {
-	var zero T
-	if !i.schema.unique {
-		return zero, fmt.Errorf("spacetimedb: index %q is not unique, so it can't update rows", i.schema.name)
-	}
-	tid, err := i.table.tableID()
-	if err != nil {
-		return zero, err
-	}
-	id, err := i.indexID()
-	if err != nil {
-		return zero, err
-	}
-	w := bsatn.NewWriter(64)
-	i.table.def.Encode(w, row)
-	generated, err := sys.update(tid, id, w.Bytes())
-	if err != nil {
-		return zero, fmt.Errorf("spacetimedb: update %q via index %q: %w", i.table.schema.name, i.schema.name, err)
-	}
-	return i.table.applyGenerated(row, generated)
-}
-
-// RowType returns a reference to the table's row type, for use as a reducer parameter type.
-// Scheduled reducers must declare their row argument this way.
-func (t *Table[T]) RowType() Type { return Type{kind: kindRef, ref: t.schema.typeRef} }
-
-// DecodeRow decodes one row from r. Check r.Err afterwards.
-func (t *Table[T]) DecodeRow(r *bsatn.Reader) T { return t.def.Decode(r) }
