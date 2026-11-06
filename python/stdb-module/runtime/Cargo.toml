@@ -19,6 +19,11 @@ getrandom = "0.4"
 # Same version and generator as `ctx.rng()` in the Rust SDK, so a seed gives the same numbers.
 rand = { version = "0.8", default-features = false, features = ["std_rng"] }
 
+[build-dependencies]
+# Source of the standard library modules that are frozen into the module (see build.rs). Without the
+# `freeze-stdlib` feature it only gives the path of its `Lib` directory.
+rustpython-pylib = { version = "=0.6.0", default-features = false }
+
 [profile.release]
 opt-level = "z"
 lto = "fat"

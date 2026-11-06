@@ -26,6 +26,7 @@ use crate::schema::Schema;
 
 /// The `stdb_module` package, compiled to bytecode at build time.
 static STDB_MODULE: &FrozenLib = rustpython_vm::py_freeze!(dir = "../../src");
+include!(concat!(env!("OUT_DIR"), "/frozen_stdlib.rs"));
 /// The module's own Python files, staged by `scripts/build-wasm.sh`. The entry point is `main`.
 static USER_MODULES: &FrozenLib = rustpython_vm::py_freeze!(dir = "../user");
 
@@ -38,13 +39,48 @@ thread_local! {
     static INTERPRETER: RefCell<Option<Rc<Interpreter>>> = const { RefCell::new(None) };
 }
 
+/// Native modules that RustPython always has, but that need an OS or a clock. A reducer must be deterministic and
+/// the host has neither, so importing them raises `ImportError` instead of trapping later (`time.time()` would).
+const BLOCKED_NATIVE_MODULES: &[&str] = &[
+    "time",
+    "_signal",
+    "pwd",
+    "_ctypes",
+    "_interpreters",
+    "_interpchannels",
+    "_interpqueues",
+];
+
 fn build_interpreter() -> Interpreter {
     let builder = Interpreter::builder(Settings::default());
     let host_module = host::_stdb_host::module_def(&builder.ctx);
-    builder
+    let interpreter = builder
         .add_native_module(host_module)
-        .add_frozen_modules(STDB_MODULE.decode().chain(USER_MODULES.decode()))
-        .build()
+        .add_frozen_modules(
+            STDB_MODULE
+                .decode()
+                .chain(USER_MODULES.decode())
+                .chain(FROZEN_STDLIB.decode()),
+        )
+        .build();
+    interpreter.enter(|vm| {
+        let sys_modules = vm.sys_module.get_attr("modules", vm).expect("sys.modules exists");
+        for name in BLOCKED_NATIVE_MODULES {
+            sys_modules
+                .set_item(*name, vm.ctx.none(), vm)
+                .unwrap_or_else(|_| panic!("could not block the module {name:?}"));
+        }
+        // Without this `print()` goes nowhere, since there is no stdout in the host.
+        let redirect = || -> PyResult<()> {
+            vm.import("stdb_module", 0)?
+                .get_attr("_log", vm)?
+                .get_attr("redirect_streams", vm)?
+                .call((), vm)?;
+            Ok(())
+        };
+        redirect().unwrap_or_else(|e| panic!("could not redirect stdout: {}", describe_error(vm, &e)));
+    });
+    interpreter
 }
 
 fn interpreter() -> Rc<Interpreter> {
@@ -269,6 +305,69 @@ _registry.describe()
             };
             run().map_err(|e| describe_error(vm, &e))
         })
+    }
+
+    fn eval_python(source: &str) -> Result<String, String> {
+        let interp = build_interpreter();
+        interp.enter(|vm| {
+            let run = || -> PyResult<String> {
+                let result = vm.run_block_expr(vm.new_scope_with_builtins(), source)?;
+                Ok(result.repr(vm)?.to_string_lossy().into_owned())
+            };
+            run().map_err(|e| describe_error(vm, &e))
+        })
+    }
+
+    #[test]
+    fn every_frozen_stdlib_module_imports() {
+        let failures: Vec<String> = include_str!("../stdlib-modules.txt")
+            .lines()
+            .filter(|module| !module.is_empty())
+            .filter_map(|module| {
+                eval_python(&format!("import {module}\n0"))
+                    .err()
+                    .map(|e| format!("{module}: {e}"))
+            })
+            .collect();
+
+        assert!(failures.is_empty(), "modules that fail to import:\n{}", failures.join("\n"));
+    }
+
+    #[test]
+    fn the_standard_library_works_for_reducer_style_code() {
+        let source = r#"
+import json, re, enum, typing, functools, collections, copy, textwrap, bisect, heapq, string
+class Color(enum.Enum):
+    RED = 1
+    GREEN = 2
+counts = collections.Counter("abracadabra")
+heap = [5, 1, 4]
+heapq.heapify(heap)
+(json.dumps({"a": [1, 2, {"b": None}]}, sort_keys=True),
+ json.loads('{"x": [1, 2.5, "y"]}'),
+ re.sub(r"(\d+)", lambda m: str(int(m.group(1)) * 2), "a1b22"),
+ Color(2).name,
+ functools.reduce(lambda a, b: a + b, [1, 2, 3]),
+ counts.most_common(1),
+ copy.deepcopy({"k": [1]}),
+ bisect.bisect([1, 3, 5], 4),
+ heapq.heappop(heap),
+ textwrap.dedent("  hi"),
+ typing.Optional[int] is not None)
+"#;
+
+        assert_eq!(
+            eval_python(source).unwrap(),
+            "('{\"a\": [1, 2, {\"b\": null}]}', {'x': [1, 2.5, 'y']}, 'a2b44', 'GREEN', 6, [('a', 5)], {'k': [1]}, 2, 1, 'hi', True)"
+        );
+    }
+
+    #[test]
+    fn modules_that_need_an_os_or_a_clock_cannot_be_imported() {
+        for module in ["os", "time", "random", "datetime", "threading", "socket", "pwd", "_signal"] {
+            let result = eval_python(&format!("import {module}\n0"));
+            assert!(result.is_err(), "{module} can be imported");
+        }
     }
 
     #[test]

@@ -1,6 +1,8 @@
+import sys
+
 import pytest
 
-from stdb_module import ReducerContext, _registry, log, table, u32
+from stdb_module import ReducerContext, _log, _registry, log, table, u32
 
 from .conftest import FakeHost
 
@@ -54,3 +56,18 @@ def test_log_forwards_level_and_text_to_the_host(host: FakeHost) -> None:
     log.error(42)
 
     assert host.logs == [(2, "hello"), (0, "42")]
+
+
+def test_redirected_streams_log_one_line_at_a_time(host: FakeHost) -> None:
+    original = sys.stdout, sys.stderr
+    try:
+        _log.redirect_streams()
+        print("first")
+        print("a", "b")
+        sys.stdout.write("partial")
+        sys.stdout.flush()
+        print("oops", file=sys.stderr)
+    finally:
+        sys.stdout, sys.stderr = original
+
+    assert host.logs == [(2, "first"), (2, "a b"), (2, "partial"), (0, "oops")]

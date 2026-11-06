@@ -1,3 +1,6 @@
+import json
+import re
+
 from stdb_module import (
     Identity,
     ReducerContext,
@@ -139,3 +142,9 @@ def drop_item(ctx: ReducerContext, sku: str) -> None:
     item = ctx.db.item.sku.find(sku)
     if item is not None:
         log.info(f"delete exact row: {ctx.db.item.delete(item)}, by key again: {ctx.db.item.sku.delete(sku)}")
+
+
+@reducer
+def stdlib_demo(ctx: ReducerContext, text: str) -> None:
+    words = re.findall(r"[a-z]+", text.lower())
+    print(json.dumps({"words": words, "count": len(words)}, sort_keys=True))
