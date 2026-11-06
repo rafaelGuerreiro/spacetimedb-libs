@@ -160,4 +160,5 @@ def stocked_items(ctx: AnonymousViewContext) -> list[Item]:
 
 @view
 def my_visit(ctx: ViewContext) -> Visit | None:
-    return ctx.db.visit.who.find(ctx.sender)
+    visit: Visit | None = ctx.db.visit.who.find(ctx.sender)
+    return visit
