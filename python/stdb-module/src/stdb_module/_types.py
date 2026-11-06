@@ -4,6 +4,7 @@ This file runs inside the wasm interpreter, which has no standard library. See `
 """
 
 from stdb_module._compat import TYPE_CHECKING, Any
+from stdb_module._values import ConnectionId, Identity, ScheduleAt, TimeDuration, Timestamp
 
 # A descriptor is a type name such as "u32", or ("array", inner) / ("option", inner).
 Descriptor = Any
@@ -53,7 +54,16 @@ else:
     i64 = _Primitive("i64")
     f32 = _Primitive("f32")
 
-_PLAIN = {bool: "bool", str: "string", float: "f64"}
+_PLAIN = {
+    bool: "bool",
+    str: "string",
+    float: "f64",
+    Identity: "identity",
+    ConnectionId: "connection_id",
+    Timestamp: "timestamp",
+    TimeDuration: "time_duration",
+    ScheduleAt: "schedule_at",
+}
 _UNION_TYPE = type(int | None)
 _NONE_TYPE = type(None)
 
@@ -63,6 +73,9 @@ def _is_union(annotation: Any) -> bool:
 
 
 def _describe_composite(annotation: Any, where: str) -> Descriptor:
+    table_name = getattr(annotation, "__stdb_table__", None)
+    if table_name is not None:
+        return ("row", table_name)
     kind = type(annotation).__name__
     if kind == "_Primitive":
         return annotation.name

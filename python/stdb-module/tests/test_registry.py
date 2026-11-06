@@ -29,6 +29,7 @@ def test_describe_lists_columns_in_declaration_order(host: FakeHost) -> None:
             "primary_key": None,
             "auto_inc": [],
             "indexes": [],
+            "schedule": None,
         }
     ]
     assert reducers == []
@@ -70,7 +71,7 @@ def test_reducer_params_skip_the_context(host: FakeHost) -> None:
     def add(ctx: ReducerContext, id: u32, name: str) -> None:
         pass
 
-    assert _registry.describe()[1] == [("add", [("id", "u32"), ("name", "string")])]
+    assert _registry.describe()[1] == [("add", [("id", "u32"), ("name", "string")], None)]
 
 
 def test_reducer_requires_annotations_and_a_context(host: FakeHost) -> None:
@@ -92,7 +93,7 @@ def test_reducer_name_can_be_set_explicitly(host: FakeHost) -> None:
     def original(ctx: ReducerContext) -> None:
         pass
 
-    assert _registry.describe()[1] == [("renamed", [])]
+    assert _registry.describe()[1] == [("renamed", [], None)]
 
 
 def test_call_reducer_runs_the_function_with_context_and_args(host: FakeHost) -> None:

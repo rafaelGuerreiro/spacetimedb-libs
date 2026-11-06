@@ -278,6 +278,11 @@ pub mod _stdb_host {
     }
 
     #[pyfunction]
+    fn module_identity(vm: &VirtualMachine) -> PyObjectRef {
+        vm.ctx.new_bytes(super::sys::identity().to_vec()).into()
+    }
+
+    #[pyfunction]
     fn random_u64() -> u64 {
         super::rng::next_user_u64()
     }

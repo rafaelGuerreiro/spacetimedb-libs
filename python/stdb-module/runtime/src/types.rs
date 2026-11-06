@@ -1,13 +1,22 @@
 //! Column types and their BSATN encoding.
 //!
-//! Python hands over a type descriptor: a name such as `"u32"`, or `("array", inner)` / `("option", inner)`.
+//! Python hands over a type descriptor: a name such as `"u32"`, `("array", inner)`, `("option", inner)` or
+//! `("row", table)`. Ids and times cross as bytes and ints, and Python wraps them in classes.
 //! Encoding is done here, in one place, and checked against `spacetimedb-sats` in the tests.
+
+use std::collections::HashMap;
 
 use rustpython_vm::{
     AsObject, PyObjectRef, PyResult, VirtualMachine,
-    builtins::{PyList, PyStr, PyTuple},
+    builtins::{PyBytes, PyList, PyStr, PyTuple},
 };
-use spacetimedb_lib::AlgebraicType;
+use spacetimedb_lib::{AlgebraicType, ScheduleAt, sats::AlgebraicTypeRef};
+
+const IDENTITY_SIZE: usize = 32;
+const CONNECTION_ID_SIZE: usize = 16;
+// The variants of `ScheduleAt`, in declaration order: `Interval` is tag 0 and `Time` is tag 1.
+const SCHEDULE_AT_INTERVAL: u8 = 0;
+const SCHEDULE_AT_TIME: u8 = 1;
 
 /// Range-checked little-endian bytes of a Python int. The error names the value and the column type.
 macro_rules! int_le_bytes {
@@ -34,12 +43,25 @@ pub enum Ty {
     F32,
     F64,
     Str,
+    Identity,
+    ConnectionId,
+    Timestamp,
+    TimeDuration,
+    ScheduleAt,
     Array(Box<Ty>),
     Option(Box<Ty>),
+    /// A row of a table, as a tuple. Only reducer parameters can have this type.
+    Row {
+        table: String,
+        columns: Vec<Ty>,
+    },
 }
 
+/// Finds the column types of a table by name, for `("row", table)` descriptors.
+pub type RowLookup<'a> = &'a dyn Fn(&str) -> Option<Vec<Ty>>;
+
 impl Ty {
-    pub fn parse(vm: &VirtualMachine, desc: &PyObjectRef) -> PyResult<Ty> {
+    pub fn parse(vm: &VirtualMachine, desc: &PyObjectRef, rows: RowLookup) -> PyResult<Ty> {
         if let Some(name) = desc.downcast_ref::<PyStr>() {
             let name = name.to_string_lossy();
             return Ty::from_name(&name).ok_or_else(|| vm.new_value_error(format!("unknown type name {name:?}")));
@@ -50,15 +72,19 @@ impl Ty {
         let [kind, inner] = tuple.as_slice() else {
             return Err(vm.new_value_error(format!("composite type descriptor needs 2 items, got {}", tuple.len())));
         };
-        let inner = Box::new(Ty::parse(vm, inner)?);
-        match kind
-            .downcast_ref::<PyStr>()
-            .map(|k| k.to_string_lossy().into_owned())
-            .as_deref()
-        {
-            Some("array") => Ok(Ty::Array(inner)),
-            Some("option") => Ok(Ty::Option(inner)),
-            _ => Err(vm.new_value_error(format!("unknown composite type {kind:?}, expected \"array\" or \"option\""))),
+        let kind = kind.downcast_ref::<PyStr>().map(|k| k.to_string_lossy().into_owned());
+        match kind.as_deref() {
+            Some("array") => Ok(Ty::Array(Box::new(Ty::parse(vm, inner, rows)?))),
+            Some("option") => Ok(Ty::Option(Box::new(Ty::parse(vm, inner, rows)?))),
+            Some("row") => {
+                let table: String = inner.try_to_value(vm)?;
+                let columns =
+                    rows(&table).ok_or_else(|| vm.new_value_error(format!("no table named {table:?} for a row type")))?;
+                Ok(Ty::Row { table, columns })
+            },
+            _ => Err(vm.new_value_error(format!(
+                "unknown composite type {kind:?}, expected \"array\", \"option\" or \"row\""
+            ))),
         }
     }
 
@@ -76,11 +102,17 @@ impl Ty {
             "f32" => Ty::F32,
             "f64" => Ty::F64,
             "string" => Ty::Str,
+            "identity" => Ty::Identity,
+            "connection_id" => Ty::ConnectionId,
+            "timestamp" => Ty::Timestamp,
+            "time_duration" => Ty::TimeDuration,
+            "schedule_at" => Ty::ScheduleAt,
             _ => return None,
         })
     }
 
-    pub fn algebraic(&self) -> AlgebraicType {
+    /// `rows` maps a table name to its registered type, for `Row`.
+    pub fn algebraic(&self, rows: &HashMap<String, AlgebraicTypeRef>) -> AlgebraicType {
         match self {
             Ty::Bool => AlgebraicType::Bool,
             Ty::U8 => AlgebraicType::U8,
@@ -94,8 +126,14 @@ impl Ty {
             Ty::F32 => AlgebraicType::F32,
             Ty::F64 => AlgebraicType::F64,
             Ty::Str => AlgebraicType::String,
-            Ty::Array(inner) => AlgebraicType::array(inner.algebraic()),
-            Ty::Option(inner) => AlgebraicType::option(inner.algebraic()),
+            Ty::Identity => AlgebraicType::identity(),
+            Ty::ConnectionId => AlgebraicType::connection_id(),
+            Ty::Timestamp => AlgebraicType::timestamp(),
+            Ty::TimeDuration => AlgebraicType::time_duration(),
+            Ty::ScheduleAt => ScheduleAt::get_type(),
+            Ty::Array(inner) => AlgebraicType::array(inner.algebraic(rows)),
+            Ty::Option(inner) => AlgebraicType::option(inner.algebraic(rows)),
+            Ty::Row { table, .. } => AlgebraicType::Ref(rows[table]),
         }
     }
 
@@ -109,10 +147,13 @@ impl Ty {
             Ty::I8 => out.extend(int_le_bytes!(i8, vm, value)),
             Ty::I16 => out.extend(int_le_bytes!(i16, vm, value)),
             Ty::I32 => out.extend(int_le_bytes!(i32, vm, value)),
-            Ty::I64 => out.extend(int_le_bytes!(i64, vm, value)),
+            Ty::I64 | Ty::Timestamp | Ty::TimeDuration => out.extend(int_le_bytes!(i64, vm, value)),
             Ty::F32 => out.extend((value.try_float(vm)?.to_f64() as f32).to_le_bytes()),
             Ty::F64 => out.extend(value.try_float(vm)?.to_f64().to_le_bytes()),
             Ty::Str => encode_str(vm, value, out)?,
+            Ty::Identity => encode_fixed_bytes(vm, value, IDENTITY_SIZE, "identity", out)?,
+            Ty::ConnectionId => encode_fixed_bytes(vm, value, CONNECTION_ID_SIZE, "connection id", out)?,
+            Ty::ScheduleAt => encode_schedule_at(vm, value, out)?,
             Ty::Array(inner) => encode_array(vm, inner, value, out)?,
             Ty::Option(inner) => {
                 if vm.is_none(value) {
@@ -123,6 +164,7 @@ impl Ty {
                     inner.encode(vm, value, out)?;
                 }
             },
+            Ty::Row { table, columns } => encode_row(vm, table, columns, value, out)?,
         }
         Ok(())
     }
@@ -138,10 +180,13 @@ impl Ty {
             Ty::I8 => ctx.new_int(i8::from_le_bytes(take(vm, input)?)).into(),
             Ty::I16 => ctx.new_int(i16::from_le_bytes(take(vm, input)?)).into(),
             Ty::I32 => ctx.new_int(i32::from_le_bytes(take(vm, input)?)).into(),
-            Ty::I64 => ctx.new_int(i64::from_le_bytes(take(vm, input)?)).into(),
+            Ty::I64 | Ty::Timestamp | Ty::TimeDuration => ctx.new_int(i64::from_le_bytes(take(vm, input)?)).into(),
             Ty::F32 => ctx.new_float(f64::from(f32::from_le_bytes(take(vm, input)?))).into(),
             Ty::F64 => ctx.new_float(f64::from_le_bytes(take(vm, input)?)).into(),
             Ty::Str => decode_str(vm, input)?,
+            Ty::Identity => ctx.new_bytes(take::<IDENTITY_SIZE>(vm, input)?.to_vec()).into(),
+            Ty::ConnectionId => ctx.new_bytes(take::<CONNECTION_ID_SIZE>(vm, input)?.to_vec()).into(),
+            Ty::ScheduleAt => decode_schedule_at(vm, input)?,
             Ty::Array(inner) => {
                 let len = u32::from_le_bytes(take(vm, input)?);
                 let mut items = Vec::new();
@@ -154,6 +199,13 @@ impl Ty {
                 0 => inner.decode(vm, input)?,
                 1 => ctx.none(),
                 tag => return Err(vm.new_value_error(format!("invalid option tag {tag}, expected 0 or 1"))),
+            },
+            Ty::Row { columns, .. } => {
+                let mut cells = Vec::with_capacity(columns.len());
+                for column in columns {
+                    cells.push(column.decode(vm, input)?);
+                }
+                ctx.new_tuple(cells).into()
             },
         })
     }
@@ -176,6 +228,70 @@ fn encode_str(vm: &VirtualMachine, value: &PyObjectRef, out: &mut Vec<u8>) -> Py
     write_len(vm, text.len(), out)?;
     out.extend(text.as_bytes());
     Ok(())
+}
+
+fn encode_fixed_bytes(vm: &VirtualMachine, value: &PyObjectRef, size: usize, what: &str, out: &mut Vec<u8>) -> PyResult<()> {
+    let Some(bytes) = value.downcast_ref::<PyBytes>() else {
+        return Err(vm.new_type_error(format!("expected bytes for a {what}, got {}", value.class().name())));
+    };
+    if bytes.as_bytes().len() != size {
+        return Err(vm.new_value_error(format!("a {what} is {size} bytes, got {}", bytes.as_bytes().len())));
+    }
+    out.extend(bytes.as_bytes());
+    Ok(())
+}
+
+/// `ScheduleAt` crosses as `("interval" | "time", micros)`.
+fn encode_schedule_at(vm: &VirtualMachine, value: &PyObjectRef, out: &mut Vec<u8>) -> PyResult<()> {
+    let Some(tuple) = value.downcast_ref::<PyTuple>() else {
+        return Err(vm.new_type_error(format!(
+            "expected a (kind, micros) tuple for ScheduleAt, got {}",
+            value.class().name()
+        )));
+    };
+    let [kind, micros] = tuple.as_slice() else {
+        return Err(vm.new_value_error(format!("ScheduleAt needs (kind, micros), got {} items", tuple.len())));
+    };
+    let kind: String = kind.try_to_value(vm)?;
+    out.push(match kind.as_str() {
+        "interval" => SCHEDULE_AT_INTERVAL,
+        "time" => SCHEDULE_AT_TIME,
+        other => {
+            return Err(vm.new_value_error(format!(
+                "unknown ScheduleAt kind {other:?}, expected \"interval\" or \"time\""
+            )));
+        },
+    });
+    out.extend(int_le_bytes!(i64, vm, micros));
+    Ok(())
+}
+
+fn decode_schedule_at(vm: &VirtualMachine, input: &mut &[u8]) -> PyResult<PyObjectRef> {
+    let kind = match take::<1>(vm, input)?[0] {
+        SCHEDULE_AT_INTERVAL => "interval",
+        SCHEDULE_AT_TIME => "time",
+        tag => return Err(vm.new_value_error(format!("invalid ScheduleAt tag {tag}, expected 0 or 1"))),
+    };
+    let micros = i64::from_le_bytes(take(vm, input)?);
+    Ok(vm
+        .ctx
+        .new_tuple(vec![vm.ctx.new_str(kind).into(), vm.ctx.new_int(micros).into()])
+        .into())
+}
+
+fn encode_row(vm: &VirtualMachine, table: &str, columns: &[Ty], value: &PyObjectRef, out: &mut Vec<u8>) -> PyResult<()> {
+    let cells: Vec<PyObjectRef> = value.try_to_value(vm)?;
+    if cells.len() != columns.len() {
+        return Err(vm.new_value_error(format!(
+            "table {table:?} has {} columns, got a row of {}",
+            columns.len(),
+            cells.len()
+        )));
+    }
+    columns
+        .iter()
+        .zip(&cells)
+        .try_for_each(|(column, cell)| column.encode(vm, cell, out))
 }
 
 fn encode_array(vm: &VirtualMachine, inner: &Ty, value: &PyObjectRef, out: &mut Vec<u8>) -> PyResult<()> {
@@ -217,7 +333,7 @@ fn decode_str(vm: &VirtualMachine, input: &mut &[u8]) -> PyResult<PyObjectRef> {
 
 #[cfg(test)]
 mod tests {
-    use rustpython_vm::{Interpreter, PyObjectRef, VirtualMachine};
+    use rustpython_vm::{Interpreter, PyObjectRef, VirtualMachine, builtins::PyBytes};
     use spacetimedb_lib::bsatn;
 
     use super::*;
@@ -289,6 +405,93 @@ mod tests {
     }
 
     #[test]
+    fn ids_times_and_schedule_at_match_sats() {
+        let identity_bytes: Vec<u8> = (1..=32).collect();
+        let source = format!("bytes({:?})", identity_bytes);
+        let identity = spacetimedb_lib::Identity::from_byte_array(identity_bytes.clone().try_into().unwrap());
+        assert_eq!(encode(&Ty::Identity, &source), bsatn::to_vec(&identity).unwrap());
+        assert_eq!(
+            encode(&Ty::Timestamp, "1_700_000_000_000_000"),
+            bsatn::to_vec(&spacetimedb_lib::Timestamp::from_micros_since_unix_epoch(
+                1_700_000_000_000_000
+            ))
+            .unwrap()
+        );
+        assert_eq!(
+            encode(&Ty::TimeDuration, "-5"),
+            bsatn::to_vec(&spacetimedb_lib::TimeDuration::from_micros(-5)).unwrap()
+        );
+        assert_eq!(
+            encode(&Ty::ScheduleAt, "('interval', 9)"),
+            bsatn::to_vec(&ScheduleAt::Interval(spacetimedb_lib::TimeDuration::from_micros(9))).unwrap()
+        );
+        assert_eq!(
+            encode(&Ty::ScheduleAt, "('time', 7)"),
+            bsatn::to_vec(&ScheduleAt::Time(spacetimedb_lib::Timestamp::from_micros_since_unix_epoch(7))).unwrap()
+        );
+    }
+
+    #[test]
+    fn special_types_have_the_special_algebraic_types() {
+        let rows = HashMap::new();
+        assert_eq!(Ty::Identity.algebraic(&rows), AlgebraicType::identity());
+        assert_eq!(Ty::ConnectionId.algebraic(&rows), AlgebraicType::connection_id());
+        assert_eq!(Ty::Timestamp.algebraic(&rows), AlgebraicType::timestamp());
+        assert_eq!(Ty::TimeDuration.algebraic(&rows), AlgebraicType::time_duration());
+        assert_eq!(Ty::ScheduleAt.algebraic(&rows), ScheduleAt::get_type());
+    }
+
+    #[test]
+    fn ids_must_be_bytes_of_the_exact_size() {
+        assert_eq!(
+            encode_error(&Ty::Identity, "bytes(3)"),
+            "ValueError: a identity is 32 bytes, got 3"
+        );
+        assert_eq!(
+            encode_error(&Ty::ConnectionId, "'abc'"),
+            "TypeError: expected bytes for a connection id, got str"
+        );
+    }
+
+    #[test]
+    fn schedule_at_rejects_an_unknown_kind() {
+        assert!(encode_error(&Ty::ScheduleAt, "('later', 1)").starts_with("ValueError: unknown ScheduleAt kind"));
+    }
+
+    #[test]
+    fn special_values_survive_a_round_trip() {
+        assert_eq!(round_trip(&Ty::Timestamp, "42"), "42");
+        assert_eq!(round_trip(&Ty::ScheduleAt, "('time', 7)"), "('time', 7)");
+        assert_eq!(round_trip(&Ty::ScheduleAt, "('interval', -2)"), "('interval', -2)");
+    }
+
+    #[test]
+    fn identity_decodes_to_the_same_bytes() {
+        with_vm(|vm| {
+            let bytes: Vec<u8> = (0..32).collect();
+            let mut input = bytes.as_slice();
+            let decoded = Ty::Identity.decode(vm, &mut input).unwrap();
+            assert_eq!(decoded.downcast_ref::<PyBytes>().unwrap().as_bytes(), bytes.as_slice());
+        });
+    }
+
+    #[test]
+    fn rows_encode_as_their_columns_in_order() {
+        with_vm(|vm| {
+            let ty = Ty::Row {
+                table: "t".into(),
+                columns: vec![Ty::U8, Ty::Str],
+            };
+            let mut out = Vec::new();
+            ty.encode(vm, &eval(vm, "(7, 'ab')"), &mut out).unwrap();
+            assert_eq!(out, [7, 2, 0, 0, 0, b'a', b'b']);
+            let mut input = out.as_slice();
+            let decoded = ty.decode(vm, &mut input).unwrap();
+            assert_eq!(decoded.repr(vm).unwrap().to_string_lossy(), "(7, 'ab')");
+        });
+    }
+
+    #[test]
     fn values_survive_a_round_trip() {
         assert_eq!(round_trip(&Ty::U64, "2**64 - 1"), "18446744073709551615");
         assert_eq!(round_trip(&Ty::I8, "-5"), "-5");
@@ -329,10 +532,11 @@ mod tests {
     fn descriptors_parse_from_python() {
         with_vm(|vm| {
             let desc = eval(vm, "('array', ('option', 'u32'))");
-            let ty = Ty::parse(vm, &desc).unwrap();
+            let ty = Ty::parse(vm, &desc, &|_| None).unwrap();
             assert_eq!(ty, Ty::Array(Box::new(Ty::Option(Box::new(Ty::U32)))));
-            assert!(Ty::parse(vm, &eval(vm, "'nope'")).is_err());
-            assert!(Ty::parse(vm, &eval(vm, "('set', 'u8')")).is_err());
+            assert!(Ty::parse(vm, &eval(vm, "'nope'"), &|_| None).is_err());
+            assert!(Ty::parse(vm, &eval(vm, "('set', 'u8')"), &|_| None).is_err());
+            assert!(Ty::parse(vm, &eval(vm, "('row', 'missing')"), &|_| None).is_err());
         });
     }
 }

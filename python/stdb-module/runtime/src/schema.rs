@@ -1,15 +1,17 @@
 //! The schema Python declares, and the `RawModuleDef` the host reads from it.
 
+use std::collections::HashMap;
+
 use rustpython_vm::{PyObjectRef, PyResult, VirtualMachine};
 use spacetimedb_lib::{
     ProductType, RawModuleDef,
     db::raw_def::{
-        v9::{RawIndexAlgorithm, TableAccess},
+        v9::{Lifecycle, RawIndexAlgorithm, TableAccess},
         v10::RawModuleDefV10Builder,
     },
 };
 
-use crate::types::Ty;
+use crate::types::{RowLookup, Ty};
 
 #[derive(Debug, Clone)]
 pub struct Column {
@@ -33,12 +35,15 @@ pub struct TableDef {
     pub primary_key: Option<usize>,
     pub auto_inc: Vec<usize>,
     pub indexes: Vec<IndexDef>,
+    /// The `ScheduleAt` column and the reducer to run, for a scheduled table.
+    pub schedule: Option<(usize, String)>,
 }
 
 #[derive(Debug, Clone)]
 pub struct ReducerDef {
     pub name: String,
     pub params: Vec<Column>,
+    pub lifecycle: Option<Lifecycle>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -55,7 +60,7 @@ fn entry(vm: &VirtualMachine, dict: &PyObjectRef, key: &str) -> PyResult<PyObjec
     dict.get_item(key, vm)
 }
 
-fn columns(vm: &VirtualMachine, obj: &PyObjectRef) -> PyResult<Vec<Column>> {
+fn columns(vm: &VirtualMachine, obj: &PyObjectRef, rows: RowLookup) -> PyResult<Vec<Column>> {
     items(vm, obj)?
         .iter()
         .map(|pair| {
@@ -63,7 +68,7 @@ fn columns(vm: &VirtualMachine, obj: &PyObjectRef) -> PyResult<Vec<Column>> {
             match parts.as_slice() {
                 [name, desc] => Ok(Column {
                     name: name.try_to_value(vm)?,
-                    ty: Ty::parse(vm, desc)?,
+                    ty: Ty::parse(vm, desc, rows)?,
                 }),
                 other => Err(vm.new_value_error(format!("column needs (name, type), got {} items", other.len()))),
             }
@@ -104,14 +109,27 @@ fn indexes(vm: &VirtualMachine, table: &str, columns: &[Column], obj: &PyObjectR
 
 fn table(vm: &VirtualMachine, dict: &PyObjectRef) -> PyResult<TableDef> {
     let name: String = entry(vm, dict, "name")?.try_to_value(vm)?;
-    let cols = columns(vm, &entry(vm, dict, "columns")?)?;
+    // A table's columns cannot be rows of other tables.
+    let cols = columns(vm, &entry(vm, dict, "columns")?, &|_| None)?;
     let primary_key = entry(vm, dict, "primary_key")?;
     let primary_key = if vm.is_none(&primary_key) {
         None
     } else {
         Some(column_position(vm, &name, &cols, &primary_key.try_to_value::<String>(vm)?)?)
     };
+    let schedule = entry(vm, dict, "schedule")?;
+    let schedule = if vm.is_none(&schedule) {
+        None
+    } else {
+        let parts: Vec<PyObjectRef> = schedule.try_to_value(vm)?;
+        let [column, reducer] = parts.as_slice() else {
+            return Err(vm.new_value_error(format!("schedule needs (column, reducer), got {} items", parts.len())));
+        };
+        let column = column_position(vm, &name, &cols, &column.try_to_value::<String>(vm)?)?;
+        Some((column, reducer.try_to_value(vm)?))
+    };
     Ok(TableDef {
+        schedule,
         public: entry(vm, dict, "public")?.try_to_value(vm)?,
         auto_inc: positions(vm, &name, &cols, &entry(vm, dict, "auto_inc")?)?,
         indexes: indexes(vm, &name, &cols, &entry(vm, dict, "indexes")?)?,
@@ -119,6 +137,19 @@ fn table(vm: &VirtualMachine, dict: &PyObjectRef) -> PyResult<TableDef> {
         columns: cols,
         name,
     })
+}
+
+fn lifecycle_of(vm: &VirtualMachine, obj: &PyObjectRef) -> PyResult<Option<Lifecycle>> {
+    if vm.is_none(obj) {
+        return Ok(None);
+    }
+    let name: String = obj.try_to_value(vm)?;
+    match name.as_str() {
+        "init" => Ok(Some(Lifecycle::Init)),
+        "client_connected" => Ok(Some(Lifecycle::OnConnect)),
+        "client_disconnected" => Ok(Some(Lifecycle::OnDisconnect)),
+        other => Err(vm.new_value_error(format!("unknown lifecycle {other:?}"))),
+    }
 }
 
 impl TableDef {
@@ -140,17 +171,27 @@ impl Schema {
             .iter()
             .map(|dict| table(vm, dict))
             .collect::<PyResult<_>>()?;
+        let tables: Vec<TableDef> = tables;
+        let rows = |name: &str| {
+            tables
+                .iter()
+                .find(|table| table.name == name)
+                .map(|table| table.columns.iter().map(|column| column.ty.clone()).collect())
+        };
         let reducers = items(vm, reducers)?
             .iter()
             .map(|reducer| {
                 let parts = items(vm, reducer)?;
-                match parts.as_slice() {
-                    [name, params] => Ok(ReducerDef {
-                        name: name.try_to_value(vm)?,
-                        params: columns(vm, params)?,
-                    }),
-                    other => Err(vm.new_value_error(format!("reducer needs (name, params), got {} items", other.len()))),
-                }
+                let [name, params, lifecycle] = parts.as_slice() else {
+                    return Err(
+                        vm.new_value_error(format!("reducer needs (name, params, lifecycle), got {} items", parts.len()))
+                    );
+                };
+                Ok(ReducerDef {
+                    name: name.try_to_value(vm)?,
+                    params: columns(vm, params, &rows)?,
+                    lifecycle: lifecycle_of(vm, lifecycle)?,
+                })
             })
             .collect::<PyResult<_>>()?;
         Ok(Schema { tables, reducers })
@@ -158,6 +199,8 @@ impl Schema {
 
     pub fn module_def(&self) -> RawModuleDef {
         let mut builder = RawModuleDefV10Builder::new();
+        let no_rows = HashMap::new();
+        let mut row_types = HashMap::new();
         for table in &self.tables {
             let access = if table.public {
                 TableAccess::Public
@@ -166,7 +209,7 @@ impl Schema {
             };
             // Custom ordering keeps the columns in the order the Python class declares them.
             let mut def = builder
-                .build_table_with_new_type(table.name.clone(), product_type(&table.columns), true)
+                .build_table_with_new_type(table.name.clone(), product_type(&table.columns, &no_rows), true)
                 .with_access(access);
             for index in &table.indexes {
                 if index.unique {
@@ -183,18 +226,27 @@ impl Schema {
             for &column in &table.auto_inc {
                 def = def.with_column_sequence(column as u16);
             }
-            def.finish();
+            row_types.insert(table.name.clone(), def.finish());
+        }
+        for table in &self.tables {
+            if let Some((column, reducer)) = &table.schedule {
+                builder.add_schedule(table.name.clone(), *column as u16, reducer.clone());
+            }
         }
         for reducer in &self.reducers {
-            builder.add_reducer(reducer.name.clone(), product_type(&reducer.params));
+            let params = product_type(&reducer.params, &row_types);
+            match reducer.lifecycle {
+                Some(lifecycle) => builder.add_lifecycle_reducer(lifecycle, reducer.name.clone(), params),
+                None => builder.add_reducer(reducer.name.clone(), params),
+            }
         }
         RawModuleDef::V10(builder.finish())
     }
 }
 
-fn product_type(columns: &[Column]) -> ProductType {
+fn product_type(columns: &[Column], rows: &HashMap<String, spacetimedb_lib::sats::AlgebraicTypeRef>) -> ProductType {
     columns
         .iter()
-        .map(|column| (column.name.clone(), column.ty.algebraic()))
+        .map(|column| (column.name.clone(), column.ty.algebraic(rows)))
         .collect()
 }

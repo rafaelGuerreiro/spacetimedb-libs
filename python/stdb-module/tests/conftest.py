@@ -4,6 +4,8 @@ import pytest
 
 from stdb_module import _host, _registry
 
+MODULE_IDENTITY = bytes(range(100, 132))
+
 
 class FakeHost:
     """Speaks the same plain-value protocol as the native `_stdb_host` module, with real key semantics."""
@@ -69,6 +71,9 @@ class FakeHost:
         before = len(self.rows.get(table, []))
         self.rows[table] = [r for r in self.rows.get(table, []) if r != values]
         return before - len(self.rows[table])
+
+    def module_identity(self) -> bytes:
+        return MODULE_IDENTITY
 
     def log(self, level: int, message: str) -> None:
         self.logs.append((level, message))

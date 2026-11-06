@@ -1,6 +1,6 @@
 import pytest
 
-from stdb_module import Identity, ReducerContext, _registry, log, table, u32
+from stdb_module import ReducerContext, _registry, log, table, u32
 
 from .conftest import FakeHost
 
@@ -9,15 +9,6 @@ SENDER = bytes(range(32))
 
 def _ctx() -> ReducerContext:
     return ReducerContext(_registry._tables, SENDER, None, 0)
-
-
-def test_identity_hex_is_big_endian_of_the_little_endian_abi_bytes() -> None:
-    assert Identity(bytes(range(32))).hex() == bytes(reversed(range(32))).hex()
-
-
-def test_identity_needs_32_bytes() -> None:
-    with pytest.raises(ValueError, match="32 bytes, got 3"):
-        Identity(b"abc")
 
 
 def test_insert_then_iter_round_trips_rows(host: FakeHost) -> None:

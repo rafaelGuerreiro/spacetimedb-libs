@@ -1,39 +1,13 @@
 """What a reducer receives: `ReducerContext` and its `db` and `rng`."""
 
 from stdb_module import _host
+from stdb_module._codec import to_raw
 from stdb_module._compat import Any, Generic, TypeVar
+from stdb_module._values import ConnectionId, Identity, Timestamp
 
 _U64 = 1 << 64
-_IDENTITY_SIZE = 32
 
 Row = TypeVar("Row")
-
-
-class Identity:
-    """The 32 byte identity of a caller."""
-
-    __slots__ = ("_bytes",)
-
-    def __init__(self, raw: bytes) -> None:
-        if len(raw) != _IDENTITY_SIZE:
-            raise ValueError(f"identity must be {_IDENTITY_SIZE} bytes, got {len(raw)}")
-        self._bytes = bytes(raw)
-
-    def to_bytes(self) -> bytes:
-        return self._bytes
-
-    def hex(self) -> str:
-        # The host prints identities big-endian while the ABI passes little-endian.
-        return bytes(reversed(self._bytes)).hex()
-
-    def __eq__(self, other: object) -> bool:
-        return isinstance(other, Identity) and self._bytes == other._bytes
-
-    def __hash__(self) -> int:
-        return hash(self._bytes)
-
-    def __repr__(self) -> str:
-        return f"Identity({self.hex()})"
 
 
 class Rng:
@@ -69,7 +43,7 @@ class UniqueIndex(Generic[Row]):
         self._index = index
 
     def find(self, *key: Any) -> "Row | None":
-        rows = _host.backend().find(self._table.name, self._index.accessor, key)
+        rows = _host.backend().find(self._table.name, self._index.accessor, _raw_key(self._table, self._index, key))
         return self._table.cls._from_values(rows[0]) if rows else None
 
     def update(self, row: Row) -> Row:
@@ -79,7 +53,9 @@ class UniqueIndex(Generic[Row]):
         return self._table.cls._from_values(values)  # type: ignore[no-any-return]
 
     def delete(self, *key: Any) -> bool:
-        return bool(_host.backend().delete_by_index(self._table.name, self._index.accessor, key))
+        return bool(
+            _host.backend().delete_by_index(self._table.name, self._index.accessor, _raw_key(self._table, self._index, key))
+        )
 
 
 class BTreeIndex(Generic[Row]):
@@ -90,12 +66,22 @@ class BTreeIndex(Generic[Row]):
         self._index = index
 
     def filter(self, *key: Any) -> list[Row]:
-        rows = _host.backend().find(self._table.name, self._index.accessor, key)
+        rows = _host.backend().find(self._table.name, self._index.accessor, _raw_key(self._table, self._index, key))
         return [self._table.cls._from_values(values) for values in rows]
 
     def delete(self, *key: Any) -> int:
         """Remove every matching row, and return how many there were."""
-        return int(_host.backend().delete_by_index(self._table.name, self._index.accessor, key))
+        return int(
+            _host.backend().delete_by_index(self._table.name, self._index.accessor, _raw_key(self._table, self._index, key))
+        )
+
+
+def _raw_key(table: Any, index: Any, key: tuple[Any, ...]) -> tuple[Any, ...]:
+    """The key as the host wants it: ids and times as bytes and ints. A wrong length is left for the host to report."""
+    descriptors = dict(table.columns)
+    return tuple(to_raw(descriptors[column], value) for column, value in zip(index.columns, key, strict=False)) + tuple(
+        key[len(index.columns) :]
+    )
 
 
 def _check_row(table: Any, row: Any) -> None:
@@ -149,7 +135,13 @@ class Db:
 class ReducerContext:
     def __init__(self, tables: Any, sender: bytes, connection_id: bytes | None, timestamp_micros: int) -> None:
         self.sender = Identity(sender)
-        self.connection_id = connection_id
+        self.connection_id = None if connection_id is None else ConnectionId(connection_id)
         self.timestamp_micros = timestamp_micros
+        self.timestamp = Timestamp(timestamp_micros)
         self.db = Db(tables)
         self.rng = Rng()
+
+    @property
+    def module_identity(self) -> Identity:
+        """The identity of this database. It is the sender of scheduled reducer calls."""
+        return Identity(_host.backend().module_identity())
