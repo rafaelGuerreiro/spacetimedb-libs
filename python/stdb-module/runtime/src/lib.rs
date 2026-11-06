@@ -24,9 +24,7 @@ use sys::raw::{BytesSink, BytesSource};
 
 use crate::schema::Schema;
 
-/// The `stdb_module` package, compiled to bytecode at build time.
-static STDB_MODULE: &FrozenLib = rustpython_vm::py_freeze!(dir = "../../src");
-include!(concat!(env!("OUT_DIR"), "/frozen_stdlib.rs"));
+include!(concat!(env!("OUT_DIR"), "/frozen.rs"));
 /// The module's own Python files, staged by `scripts/build-wasm.sh`. The entry point is `main`.
 static USER_MODULES: &FrozenLib = rustpython_vm::py_freeze!(dir = "../user");
 

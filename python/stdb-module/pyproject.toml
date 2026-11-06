@@ -22,5 +22,8 @@ classifiers = [
 Homepage = "https://github.com/rafaelGuerreiro/spacetimedb-libs"
 Repository = "https://github.com/rafaelGuerreiro/spacetimedb-libs"
 
+[project.scripts]
+stdb-module = "stdb_module_cli:main"
+
 [tool.uv.build-backend]
-module-name = "stdb_module"
+module-name = ["stdb_module", "stdb_module_cli"]
