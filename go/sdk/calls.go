@@ -1,0 +1,131 @@
+package sdk
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/rafaelGuerreiro/spacetimedb-libs/go/bsatn"
+)
+
+// ReducerError is returned when a reducer ran and failed, or the host failed to run it.
+type ReducerError struct {
+	Reducer string
+	// Message is the error the reducer returned, or the host's description of an internal failure.
+	Message string
+	// Internal is true when the host failed to run the reducer, rather than the reducer returning an error.
+	Internal bool
+}
+
+// Error implements error.
+func (e *ReducerError) Error() string {
+	if e.Internal {
+		return fmt.Sprintf("sdk: reducer %q failed internally: %s", e.Reducer, e.Message)
+	}
+	return fmt.Sprintf("sdk: reducer %q failed: %s", e.Reducer, e.Message)
+}
+
+// SubscriptionError is returned when the server rejects or drops a subscription.
+type SubscriptionError struct{ Message string }
+
+// Error implements error.
+func (e *SubscriptionError) Error() string { return "sdk: subscription error: " + e.Message }
+
+// CallReducer invokes a reducer with BSATN-encoded args and waits for the outcome.
+// The cache already reflects the reducer's table changes when it returns.
+func (c *Connection) CallReducer(ctx context.Context, name string, args []byte) error {
+	msg, err := c.request(ctx, func(id uint32) []byte { return encodeCallReducer(id, name, args) })
+	if err != nil {
+		return fmt.Errorf("sdk: call reducer %q: %w", name, err)
+	}
+	switch msg.reducer.kind {
+	case reducerOutcomeOk, reducerOutcomeOkEmpty:
+		return nil
+	case reducerOutcomeErr:
+		return &ReducerError{Reducer: name, Message: decodeReducerMessage(msg.reducer.errBytes)}
+	default:
+		return &ReducerError{Reducer: name, Message: msg.errText, Internal: true}
+	}
+}
+
+// decodeReducerMessage reads the reducer error value. Reducers return string errors,
+// so anything else is shown as raw bytes instead of being dropped.
+func decodeReducerMessage(raw []byte) string {
+	r := bsatn.NewReader(raw)
+	msg := r.String()
+	r.ExpectEOF()
+	if r.Err() != nil {
+		return fmt.Sprintf("%x", raw)
+	}
+	return msg
+}
+
+// Query runs a one-off SQL query and returns the matching rows as raw BSATN per table.
+// Use DecodeRows to turn them into typed values.
+func (c *Connection) Query(ctx context.Context, sql string) (map[string][][]byte, error) {
+	msg, err := c.request(ctx, func(id uint32) []byte { return encodeOneOffQuery(id, sql) })
+	if err != nil {
+		return nil, fmt.Errorf("sdk: query %q: %w", sql, err)
+	}
+	if msg.errText != "" {
+		return nil, fmt.Errorf("sdk: query %q: %s", sql, msg.errText)
+	}
+	return msg.rows, nil
+}
+
+// Subscription is a set of SQL queries whose rows the server keeps in the local cache.
+type Subscription struct {
+	conn       *Connection
+	querySetID uint32
+
+	failed chan struct{}
+	err    error
+}
+
+func (s *Subscription) fail(err error) {
+	s.err = err
+	close(s.failed)
+}
+
+// Failed is closed if the server later drops the subscription with an error.
+func (s *Subscription) Failed() <-chan struct{} { return s.failed }
+
+// Err returns the error that dropped the subscription. It is only valid after Failed is closed.
+func (s *Subscription) Err() error { return s.err }
+
+// Subscribe starts a subscription and waits until the server has sent the initial rows.
+// Queries are SQL such as "SELECT * FROM player".
+func (c *Connection) Subscribe(ctx context.Context, queries ...string) (*Subscription, error) {
+	if len(queries) == 0 {
+		return nil, errors.New("sdk: Subscribe needs at least one query")
+	}
+	c.mu.Lock()
+	c.nextQuerySet++
+	sub := &Subscription{conn: c, querySetID: c.nextQuerySet, failed: make(chan struct{})}
+	c.subs[sub.querySetID] = sub
+	c.mu.Unlock()
+
+	msg, err := c.request(ctx, func(id uint32) []byte { return encodeSubscribe(id, sub.querySetID, queries) })
+	if err == nil && msg.tag == serverSubscriptionError {
+		err = &SubscriptionError{Message: msg.errText}
+	}
+	if err != nil {
+		c.mu.Lock()
+		delete(c.subs, sub.querySetID)
+		c.mu.Unlock()
+		return nil, fmt.Errorf("sdk: subscribe: %w", err)
+	}
+	return sub, nil
+}
+
+// Unsubscribe stops the subscription and removes rows no other subscription covers.
+func (s *Subscription) Unsubscribe(ctx context.Context) error {
+	_, err := s.conn.request(ctx, func(id uint32) []byte { return encodeUnsubscribe(id, s.querySetID) })
+	if err != nil {
+		return fmt.Errorf("sdk: unsubscribe: %w", err)
+	}
+	s.conn.mu.Lock()
+	delete(s.conn.subs, s.querySetID)
+	s.conn.mu.Unlock()
+	return nil
+}
