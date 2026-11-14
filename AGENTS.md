@@ -31,7 +31,7 @@ Run fmt, the tests and the wasm check after every change. Never run `cargo publi
 - Write idiomatic Rust and follow `rust/.rustfmt.toml` (max width 128, crate-level import granularity).
 - Return `DbResult<T>` from fallible functions and reducers.
 - Prefer explicit types and meaningful variable names.
-- Use `#[must_use]` for validation functions.
+- Use `#[must_use = "..."]` with a reason for validation functions. A bare `#[must_use]` on a `DbResult` trips clippy.
 - Use extension traits on `ReducerContext` (for example `UuidExt`, `SignalExt`) to add behavior.
 - Get randomness, time and the sender from `ReducerContext`. Modules can't use std clocks or OS randomness.
 - Comments explain why, never what.
@@ -43,12 +43,15 @@ Run fmt, the tests and the wasm check after every change. Never run `cargo publi
   `stdb_deferred_signal_v1`. The row struct is `Stdb<Module><Table>V<N>`, for example `StdbDeferredSignalV1`.
 - Every table is private: set `private` explicitly in `#[table(...)]`. Never use `public`, and keep visibility out of the
   name.
-- Clients read data through views. A view is named `vw_` plus the table name (`vw_stdb_decision_result_v1`), is
-  declared `public`, and returns only rows the caller owns: filter by `ctx.sender()` on an indexed column.
-- Tables that hold secrets (API tokens) or only drive a scheduler have no view.
-- Always set an explicit `name = "..."` on `#[table]`, `#[reducer]`, `#[procedure]` and `#[view]`. SpacetimeDB 2.x converts names by default
-  (`foo_v1` becomes `foo_v_1`).
+- Clients read data through views. A view is named `vw_` plus the table name (`vw_ticket_v1`), is declared `public`,
+  and returns only rows the caller owns: filter by `ctx.sender()` on an indexed column.
+- Library crates ship no view for a table that holds secrets (API tokens), only drives a scheduler, or can hold
+  text the app built from data a client must not see (decision requests and results). The app writes its own view.
+- Always set an explicit `name = "..."` on `#[table]`, `#[reducer]`, `#[procedure]` and `#[view]`. SpacetimeDB 2.x
+  converts names by default (`foo_v1` becomes `foo_v_1`).
 - Scheduled reducers and procedures also call `ctx.require_private_access()?` from `stdb-validate`.
+- SpacetimeDB deletes a scheduled row before its reducer or procedure starts. Work that must survive a failed run
+  keeps its state in a separate table (see `stdb-decision`'s request and attempt tables).
 
 ## Architecture
 

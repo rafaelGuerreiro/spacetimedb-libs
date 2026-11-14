@@ -13,11 +13,15 @@
 //!    and returns the answer.
 //! 2. **Tables** (feature `queue`): [`DecisionQueueExt::request_decision`] queues the request from any
 //!    reducer. A scheduled procedure makes the call, saves a [`StdbDecisionResultV1`] row and emits
-//!    [`DecisionCompletedV1`] through `stdb-signal`. Your route handles it. This workflow needs
-//!    `stdb_signal::dispatcher!` in the module, which is why it is opt-in.
+//!    [`DecisionCompletedV1`] through `stdb-signal`. Your route handles it. With
+//!    [`DecisionQueueExt::request_decision_with_retry`], a try that fails in a way that can pass is
+//!    repeated. This workflow needs `stdb_signal::dispatcher!` in the module, which is why it is opt-in.
 //!
-//! The platform limits how long a procedure's HTTP request can take, so a slow provider answer fails
-//! with an error instead of hanging the module.
+//! All tables are private and the crate has no views: requests and results can hold text that your
+//! module built from data a client must not see. Expose what clients need through your own view.
+//!
+//! SpacetimeDB cuts a procedure's HTTP request off at 500 ms, so a slower provider answer fails with
+//! an error instead of hanging the module.
 
 mod answers;
 mod client;
@@ -32,9 +36,9 @@ mod queue;
 pub use client::DecisionProcedureExt;
 #[cfg(feature = "queue")]
 pub use queue::{
-    DecisionCompletedV1, DecisionOutcomeV1, DecisionQueueExt, StdbDecisionRequestV1, StdbDecisionResultV1,
-    stdb_decision_request_run_v1, stdb_decision_request_v1, stdb_decision_result_v1, vw_stdb_decision_request_v1,
-    vw_stdb_decision_result_v1,
+    DecisionCompletedV1, DecisionOutcomeV1, DecisionQueueExt, DecisionRetryV1, StdbDecisionAttemptV1, StdbDecisionRequestV1,
+    StdbDecisionResultV1, stdb_decision_attempt_run_v1, stdb_decision_attempt_v1, stdb_decision_request_v1,
+    stdb_decision_result_v1,
 };
 pub use token::{DecisionTokenExt, StdbDecisionTokenV1, stdb_decision_token_v1};
 pub use types::{

@@ -110,6 +110,7 @@ pub struct DecisionRequestV1 {
 
 impl DecisionRequestV1 {
     /// Checks the request before any token lookup or HTTP call, so a bad request fails fast.
+    #[must_use = "a validation result must be checked"]
     pub fn validate(&self) -> DbResult<()> {
         validate_str("state", &self.state, 1, MAX_STATE_LEN)?;
         validate_usize("questions", self.questions.len(), 1, MAX_QUESTIONS)?;

@@ -97,6 +97,9 @@ pub enum ValidationError {
 
     #[error("Field '{0}' must be unique")]
     FieldDuplicated(String),
+
+    #[error("Field '{0}' {1}")]
+    FieldInvalid(String, String),
 }
 
 impl ValidationError {
@@ -119,6 +122,11 @@ impl ValidationError {
     pub fn field_duplicated(name: impl Display) -> DbError {
         ValidationError::FieldDuplicated(name.to_string()).map_validation()
     }
+
+    /// For rules with no variant of their own. `requirement` completes "Field 'x' ...", for example "must start with https://".
+    pub fn field_invalid(name: impl Display, requirement: impl Display) -> DbError {
+        ValidationError::FieldInvalid(name.to_string(), requirement.to_string()).map_validation()
+    }
 }
 
 #[cfg(test)]
@@ -136,6 +144,14 @@ mod tests {
         assert_eq!(
             ValidationError::field_duplicated("names[1]").to_string(),
             "E418: Field 'names[1]' must be unique"
+        );
+    }
+
+    #[test]
+    fn field_invalid_puts_the_field_name_before_the_requirement() {
+        assert_eq!(
+            ValidationError::field_invalid("url", "must start with https://").to_string(),
+            "E418: Field 'url' must start with https://"
         );
     }
 

@@ -121,26 +121,54 @@ fn on_decision(ctx: &ReducerContext, done: &DecisionCompletedV1) -> DbResult<()>
   uses it fails to link (`undefined symbol: __stdb_signal_dispatch_v1`).
 - `request_decision` fails right away if the request is invalid or the provider has no token.
 - A provider or network failure is not lost: it is saved as `DecisionOutcomeV1::Failed` and the handler runs.
-- The result stays in `stdb_decision_result_v1`, and the requester can read it through `vw_stdb_decision_result_v1`.
-  Delete the row when you have used it.
+- The handler runs once per request. The result stays in `stdb_decision_result_v1`: delete the row when you have
+  used it.
 
-## Tables, views and procedures
+### Retry
 
-All tables are private. Clients read their own data through views.
+`request_decision` tries once. To try again, pass a policy:
+
+```rust
+use stdb_decision::DecisionRetryV1;
+
+let retry = DecisionRetryV1 { max_attempts: 3, delay_millis: 5_000 };
+ctx.request_decision_with_retry(triage_request(text), &ticket_id.to_string(), retry)?;
+```
+
+- `max_attempts` is 1 to 10. `delay_millis` is 2 seconds to 1 hour, counted from the start of one try to the start
+  of the next.
+- Tried again: no connection, a timeout, a rate limit (429), and provider-side errors (408 and 5xx).
+- Final on the first try: a rejected key or request (other 4xx), a missing token, and an answer that doesn't parse.
+- SpacetimeDB deletes a scheduled row before its procedure starts. The request therefore lives in its own table
+  until the result is saved, and each try schedules the next one before it calls the provider. If a try dies
+  half-way or the host restarts, the next one takes over. When no try is left, the outcome is `Failed`.
+- The provider can be called more than once for one request. `DecisionCompletedV1::attempts` says how many times.
+
+## Tables and procedures
+
+All tables are private and the crate has no views. Requests and results can hold text that your module built from
+data a client must not see, so expose what clients need through your own view (see the
+[queue example](../../examples/decision-queue/src/lib.rs)).
 
 | Name | Kind | Feature | Purpose |
 |---|---|---|---|
-| `stdb_decision_token_v1` | private table | always | API token per provider. No view: it holds secrets |
-| `stdb_decision_request_v1` | private scheduled table | `queue` | queued requests |
+| `stdb_decision_token_v1` | private table | always | API token per provider |
+| `stdb_decision_request_v1` | private table | `queue` | requests that have no outcome yet |
+| `stdb_decision_attempt_v1` | private scheduled table | `queue` | one row per scheduled try |
 | `stdb_decision_result_v1` | private table | `queue` | outcome of each request |
-| `vw_stdb_decision_request_v1` | public view | `queue` | the caller's requests that have not started |
-| `vw_stdb_decision_result_v1` | public view | `queue` | the caller's results |
-| `stdb_decision_request_run_v1` | scheduled procedure | `queue` | calls the provider, saves the result, emits the signal; clients can't call it |
+| `stdb_decision_attempt_run_v1` | scheduled procedure | `queue` | calls the provider, saves the result, emits the signal; clients can't call it |
 
 ## Limits
 
-- The platform limits how long a procedure's HTTP request can take. A slow answer fails with an error.
+- SpacetimeDB cuts a procedure's HTTP request off at 500 ms. A slower answer fails with an error (and is tried
+  again if the request has a retry policy).
+- An error from the provider carries only the status code. The body goes to the module's debug log, because it can
+  echo part of the API key.
+- `spacetime build` runs `wasm-opt` on release builds when it is installed. `wasm-opt` 133 writes imports in a compact
+  encoding that `spacetime` 2.14.1 can't read, and the publish fails with `invalid leading byte for external kind`.
+  This affects any module, not only this crate. Until the CLI reads that encoding, build with `spacetime build -d` or
+  use an older `wasm-opt`.
 - `state` is plain text up to 1,000,000 bytes, with 1 to 400 questions. Images and structured state are not supported.
 - Choice options are strings. Score levels are 2 to 10.
-- Jev and the OpenAI Decisions API are in beta. The Jev default endpoint and the response shapes come from the
-  providers' public docs and are covered by unit tests, not by a live call.
+- Jev and the OpenAI Decisions API are in beta. The request and response shapes come from the providers' public docs
+  and are covered by unit tests, not by a call with a valid key.

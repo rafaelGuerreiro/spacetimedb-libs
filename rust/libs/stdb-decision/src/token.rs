@@ -1,8 +1,8 @@
 use crate::DecisionProviderV1;
 use spacetimedb::{ReducerContext, Table, Timestamp, table};
 use std::fmt;
-use stdb_error::{DbError, DbResult, ErrorMapper, ResultExt};
-use stdb_validate::validate_str;
+use stdb_error::{DbError, DbResult, ResultExt};
+use stdb_validate::{ValidationError, validate_str};
 
 const MAX_API_KEY_LEN: u64 = 512;
 const MAX_URL_LEN: u64 = 2_048;
@@ -96,18 +96,22 @@ impl DecisionTokenExt for ReducerContext {
     }
 }
 
+#[must_use = "a validation result must be checked"]
 fn validate_token(api_key: &str, endpoint_url: Option<&str>, model: Option<&str>) -> DbResult<()> {
     validate_str("api_key", api_key, 1, MAX_API_KEY_LEN)?;
     // The key goes into a header, where anything but visible ASCII is rejected or changes the request.
     if !api_key.chars().all(|c| c.is_ascii_graphic()) {
-        return Err("Field 'api_key' must only contain visible ASCII characters".map_validation());
+        return Err(ValidationError::field_invalid(
+            "api_key",
+            "must only contain visible ASCII characters",
+        ));
     }
 
     if let Some(url) = endpoint_url {
         validate_str("endpoint_url", url, 1, MAX_URL_LEN)?;
         // The bearer token is sent to this URL, so plain HTTP would expose it.
         if !url.starts_with("https://") {
-            return Err("Field 'endpoint_url' must start with https://".map_validation());
+            return Err(ValidationError::field_invalid("endpoint_url", "must start with https://"));
         }
     }
 

@@ -113,13 +113,15 @@ enum WireAnswer {
     Choice {
         name: Option<String>,
         choice: String,
-        confidence: f64,
+        confidence: Option<f64>,
+        #[serde(default)]
         probabilities: Vec<WireChoiceProbability>,
     },
     Score {
         name: Option<String>,
         score: f64,
-        confidence: f64,
+        confidence: Option<f64>,
+        #[serde(default)]
         probabilities: Vec<WireScoreProbability>,
     },
     Refusal {
@@ -215,7 +217,7 @@ fn convert_answer(question: &DecisionQuestionV1, wire: WireAnswer) -> DbResult<D
         ) => Ok(DecisionAnswerV1::Choice(DecisionChoiceAnswerV1 {
             name,
             choice,
-            confidence: Some(confidence),
+            confidence,
             probabilities: probabilities
                 .into_iter()
                 .map(|entry| DecisionChoiceProbabilityV1 {
@@ -235,7 +237,7 @@ fn convert_answer(question: &DecisionQuestionV1, wire: WireAnswer) -> DbResult<D
         ) => Ok(DecisionAnswerV1::Score(DecisionScoreAnswerV1 {
             name,
             score,
-            confidence: Some(confidence),
+            confidence,
             probabilities: probabilities
                 .into_iter()
                 .map(|entry| DecisionScoreProbabilityV1 {
@@ -345,6 +347,20 @@ mod tests {
         let parsed = parse(response(answers)).unwrap();
 
         assert!(matches!(&parsed.answers[0], DecisionAnswerV1::Predicate(answer) if answer.name == "refund"));
+    }
+
+    #[test]
+    fn accepts_a_choice_without_confidence_or_probabilities() {
+        let mut answers = full_answers();
+        answers[1] = json!({"type": "choice", "name": "team", "choice": "technical"});
+
+        let parsed = parse(response(answers)).unwrap();
+
+        let DecisionAnswerV1::Choice(team) = &parsed.answers[1] else {
+            panic!("expected a choice answer");
+        };
+        assert_eq!((team.choice.as_str(), team.confidence), ("technical", None));
+        assert!(team.probabilities.is_empty());
     }
 
     #[test]

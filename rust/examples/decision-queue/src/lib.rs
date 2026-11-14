@@ -11,13 +11,19 @@
 use spacetimedb::{Identity, ReducerContext, SpacetimeType, Table, ViewContext, reducer, table, view};
 use stdb_decision::{
     DecisionAnswerV1, DecisionChoiceV1, DecisionCompletedV1, DecisionLevelV1, DecisionOutcomeV1, DecisionProviderV1,
-    DecisionQuestionV1, DecisionQueueExt, DecisionRequestV1, DecisionResponseV1, DecisionTokenExt, stdb_decision_result_v1,
+    DecisionQuestionV1, DecisionQueueExt, DecisionRequestV1, DecisionResponseV1, DecisionRetryV1, DecisionTokenExt,
+    stdb_decision_result_v1,
 };
 use stdb_error::{DbError, DbResult, ResultExt};
 use stdb_signal::Dispatch;
 use stdb_validate::validate_str;
 
 const MAX_TEXT_LEN: u64 = 10_000;
+// A lost connection, a timeout or a rate limit is tried again. A rejected key is final on the first try.
+const TRIAGE_RETRY: DecisionRetryV1 = DecisionRetryV1 {
+    max_attempts: 3,
+    delay_millis: 5_000,
+};
 
 stdb_signal::dispatcher!(route);
 
@@ -96,7 +102,7 @@ pub fn open_ticket(ctx: &ReducerContext, provider: DecisionProviderV1, text: Str
         .map_internal_ctx("failed to save the ticket")?;
 
     // The tag comes back in the handler, which uses it to find the ticket.
-    ctx.request_decision(triage_request(provider, text), &ticket.ticket_id.to_string())?;
+    ctx.request_decision_with_retry(triage_request(provider, text), &ticket.ticket_id.to_string(), TRIAGE_RETRY)?;
     Ok(())
 }
 
