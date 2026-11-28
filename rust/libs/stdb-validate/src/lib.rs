@@ -17,7 +17,6 @@ pub fn validate_str(name: impl Display, value: &str, min_length: u64, max_length
 }
 
 pub fn validate_uuid(name: impl Display, uuid: &Uuid) -> DbResult<()> {
-    // NIL and MAX are sentinels, never ids issued by the server.
     if *uuid == Uuid::NIL || *uuid == Uuid::MAX {
         return Err(ValidationError::invalid_uuid(name));
     }
