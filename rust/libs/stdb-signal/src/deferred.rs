@@ -6,12 +6,13 @@ use stdb_validate::ValidateExt;
 
 /// One pending deferred signal. The scheduler deletes the row when it runs.
 #[table(
-    accessor = stdb_priv_deferred_signal_v1,
-    name = "stdb_priv_deferred_signal_v1",
-    scheduled(stdb_priv_deferred_signal_run_v1)
+    accessor = stdb_deferred_signal_v1,
+    name = "stdb_deferred_signal_v1",
+    private,
+    scheduled(stdb_deferred_signal_run_v1)
 )]
 #[derive(Debug)]
-pub struct StdbPrivDeferredSignalV1 {
+pub struct StdbDeferredSignalV1 {
     #[primary_key]
     #[auto_inc]
     pub job_id: u64,
@@ -25,8 +26,8 @@ pub struct StdbPrivDeferredSignalV1 {
     pub created_at: Timestamp,
 }
 
-#[reducer(name = "stdb_priv_deferred_signal_run_v1")]
-pub fn stdb_priv_deferred_signal_run_v1(ctx: &ReducerContext, job: StdbPrivDeferredSignalV1) -> DbResult<()> {
+#[reducer(name = "stdb_deferred_signal_run_v1")]
+pub fn stdb_deferred_signal_run_v1(ctx: &ReducerContext, job: StdbDeferredSignalV1) -> DbResult<()> {
     ctx.require_internal_access()?;
     dispatch::route(ctx, &Dispatch::Deferred(&job))
 }
@@ -36,8 +37,8 @@ pub(crate) fn enqueue<S: DeferredSignal>(ctx: &ReducerContext, signal: &S, delay
 
     let job = ctx
         .db
-        .stdb_priv_deferred_signal_v1()
-        .try_insert(StdbPrivDeferredSignalV1 {
+        .stdb_deferred_signal_v1()
+        .try_insert(StdbDeferredSignalV1 {
             job_id: 0,
             scheduled_at: (ctx.timestamp + delay).into(),
             name: S::NAME.to_string(),

@@ -1,9 +1,8 @@
-use spacetimedb::{AuthCtx, ReducerContext, Uuid};
+use spacetimedb::{AuthCtx, ProcedureContext, ReducerContext, Uuid};
 use std::fmt::Display;
 use stdb_error::{DbError, DbResult, ErrorMapper, ResultExt};
 use thiserror::Error;
 
-#[must_use]
 pub fn validate_str(name: impl Display, value: &str, min_length: u64, max_length: u64) -> DbResult<()> {
     let len = value.len() as u64;
     if min_length > 0 && value.is_empty() {
@@ -17,9 +16,7 @@ pub fn validate_str(name: impl Display, value: &str, min_length: u64, max_length
     }
 }
 
-#[must_use]
 pub fn validate_uuid(name: impl Display, uuid: &Uuid) -> DbResult<()> {
-    // NIL and MAX are sentinels, never ids issued by the server.
     if *uuid == Uuid::NIL || *uuid == Uuid::MAX {
         return Err(ValidationError::invalid_uuid(name));
     }
@@ -29,7 +26,6 @@ pub fn validate_uuid(name: impl Display, uuid: &Uuid) -> DbResult<()> {
 
 macro_rules! impl_validate_numeric {
     ($display:tt, $type:ty) => {
-        #[must_use]
         pub fn $display(name: impl Display, value: $type, min_value: $type, max_value: $type) -> DbResult<()> {
             if value < min_value {
                 Err(ValidationError::field_too_small(name, min_value))
@@ -57,7 +53,6 @@ impl_validate_numeric!(validate_i128, i128);
 impl_validate_numeric!(validate_isize, isize);
 
 pub trait ValidateExt {
-    #[must_use]
     fn require_internal_access(&self) -> DbResult<()>;
 }
 
@@ -75,6 +70,16 @@ fn require_internal(auth: &AuthCtx) -> DbResult<()> {
     Ok(())
 }
 
+impl ValidateExt for ProcedureContext {
+    fn require_internal_access(&self) -> DbResult<()> {
+        if self.sender() != self.database_identity() {
+            return Err(DbError::unauthorized());
+        }
+
+        Ok(())
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum ValidationError {
     #[error("Field '{0}' is required")]
@@ -88,6 +93,12 @@ pub enum ValidationError {
 
     #[error("Field '{0}' must be a valid UUID")]
     InvalidUuid(String),
+
+    #[error("Field '{0}' must be unique")]
+    FieldDuplicated(String),
+
+    #[error("Field '{0}' {1}")]
+    FieldInvalid(String, String),
 }
 
 impl ValidationError {
@@ -105,6 +116,15 @@ impl ValidationError {
 
     pub fn invalid_uuid(name: impl Display) -> DbError {
         ValidationError::InvalidUuid(name.to_string()).map_validation()
+    }
+
+    pub fn field_duplicated(name: impl Display) -> DbError {
+        ValidationError::FieldDuplicated(name.to_string()).map_validation()
+    }
+
+    /// For rules with no variant of their own. `requirement` completes "Field 'x' ...", for example "must start with https://".
+    pub fn field_invalid(name: impl Display, requirement: impl Display) -> DbError {
+        ValidationError::FieldInvalid(name.to_string(), requirement.to_string()).map_validation()
     }
 }
 
@@ -131,6 +151,22 @@ mod tests {
     fn validate_uuid_rejects_sentinels() {
         assert!(validate_uuid("id", &Uuid::NIL).is_err());
         assert!(validate_uuid("id", &Uuid::MAX).is_err());
+    }
+
+    #[test]
+    fn field_duplicated_is_a_validation_error_with_the_field_name() {
+        assert_eq!(
+            ValidationError::field_duplicated("names[1]").to_string(),
+            "E418: Field 'names[1]' must be unique"
+        );
+    }
+
+    #[test]
+    fn field_invalid_puts_the_field_name_before_the_requirement() {
+        assert_eq!(
+            ValidationError::field_invalid("url", "must start with https://").to_string(),
+            "E418: Field 'url' must start with https://"
+        );
     }
 
     #[test]

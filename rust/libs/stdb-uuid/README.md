@@ -6,6 +6,7 @@ Uuid helpers for SpacetimeDB modules.
 - `UuidExt` on `ReducerContext`:
   - `try_uuid_v4()` / `try_uuid_v7()` return `DbResult<Uuid>`.
   - `uuid_v4()` / `uuid_v7()` panic on failure. A panic rolls back the reducer's transaction.
+  - `try_new_uuid_v7_for(entity)` / `new_uuid_v7_for(entity)` generate a v7 primary key; failures name the entity.
 
 ```rust
 use stdb_uuid::{Uuid, UuidExt};
