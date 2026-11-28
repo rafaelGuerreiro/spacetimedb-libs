@@ -1,7 +1,7 @@
 use spacetimedb::ReducerContext;
 pub use spacetimedb::Uuid;
 use std::fmt::Display;
-use stdb_error::{DbResult, ResultExt};
+use stdb_error::{DbError, DbResult, ResultExt};
 
 /// Uuid generators on top of the SDK's `new_uuid_*`, which return `anyhow::Result`.
 ///
@@ -31,16 +31,25 @@ pub trait UuidExt {
     fn new_uuid_v7_for(&self, entity: &str) -> Uuid {
         match self.try_new_uuid_v7_for(entity) {
             Ok(id) => id,
-            // SAFETY: the SDK seeds a StdRng from the reducer timestamp and `from_counter_v7` always returns `Ok`,
-            // so an error is an impossible invariant violation, not a recoverable failure. Panicking rolls back
-            // the reducer's transaction, and the message names the entity to locate the call site.
+            // SAFETY: a failure here means the reducer timestamp is before the unix epoch or the SDK's generator
+            // broke its own invariants. Neither is recoverable by the caller, and a panic rolls back the reducer's
+            // transaction. The message names the entity so the failing call site can be found.
             Err(err) => panic!("{err}"),
         }
     }
 }
 
+fn entity_uuid_v7(ctx: &ReducerContext, entity: &str) -> DbResult<Uuid> {
+    if ctx.timestamp.to_micros_since_unix_epoch() < 0 {
+        return Err(DbError::internal(format!(
+            "failed to generate uuid v7 for {entity}: reducer timestamp is before the unix epoch"
+        )));
+    }
+    map_entity_uuid(entity, ctx.new_uuid_v7())
+}
+
 fn map_entity_uuid<E: Display>(entity: &str, generated: Result<Uuid, E>) -> DbResult<Uuid> {
-    generated.map_internal_ctx(format!("failed to generate uuid v7 for {entity}"))
+    generated.map_internal_ctx(format_args!("failed to generate uuid v7 for {entity}"))
 }
 
 impl UuidExt for ReducerContext {
@@ -53,7 +62,7 @@ impl UuidExt for ReducerContext {
     }
 
     fn try_new_uuid_v7_for(&self, entity: &str) -> DbResult<Uuid> {
-        map_entity_uuid(entity, self.new_uuid_v7())
+        entity_uuid_v7(self, entity)
     }
 }
 
@@ -85,6 +94,26 @@ mod tests {
         for _ in 0..4 {
             assert_eq!(first_ctx.new_uuid_v7_for("record"), replay_ctx.new_uuid_v7_for("record"));
         }
+    }
+
+    fn pre_epoch_ctx() -> ReducerContext {
+        let mut ctx = ReducerContext::__dummy();
+        ctx.timestamp = Timestamp::from_micros_since_unix_epoch(-1);
+        ctx
+    }
+
+    #[test]
+    fn try_variant_reports_pre_epoch_timestamp_with_the_entity() {
+        let err = pre_epoch_ctx().try_new_uuid_v7_for("campaign").unwrap_err();
+
+        assert!(matches!(err, DbError::Internal(_)));
+        assert!(err.to_string().contains("campaign"), "{err}");
+    }
+
+    #[test]
+    #[should_panic(expected = "failed to generate uuid v7 for campaign")]
+    fn panicking_variant_names_the_entity_on_pre_epoch_timestamp() {
+        pre_epoch_ctx().new_uuid_v7_for("campaign");
     }
 
     #[test]
