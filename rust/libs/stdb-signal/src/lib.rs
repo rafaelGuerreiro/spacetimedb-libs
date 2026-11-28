@@ -34,9 +34,11 @@ pub trait Signal: Any + Debug {}
 /// Deferred rows outlive module republishes, so `NAME` must stay stable across versions.
 /// Put a version in it, e.g. `"inventory.cleanup.v1"`.
 pub trait DeferredSignal: Serialize + DeserializeOwned + Debug {
+    /// Stable name stored with the deferred row.
     const NAME: &'static str;
 }
 
+/// Emits signals from a reducer context.
 pub trait SignalExt {
     /// Runs the route now. A handler error is returned to the caller.
     fn emit<S: Signal>(&self, signal: S) -> DbResult<()>;

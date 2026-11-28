@@ -8,6 +8,12 @@
 //! spacetime sql <db> 'SELECT * FROM vw_ticket_v1'
 //! ```
 
+#![expect(
+    unused_qualifications,
+    missing_docs,
+    reason = "the table, reducer and procedure macros generate undocumented items with fully qualified paths that the lints blame on the attribute"
+)]
+
 use spacetimedb::{Identity, ReducerContext, SpacetimeType, Table, ViewContext, reducer, table, view};
 use stdb_decision::{
     DecisionAnswerV1, DecisionChoiceV1, DecisionCompletedV1, DecisionLevelV1, DecisionOutcomeV1, DecisionProviderV1,
