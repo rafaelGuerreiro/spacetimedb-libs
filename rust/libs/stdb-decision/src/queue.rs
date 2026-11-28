@@ -1,0 +1,395 @@
+use crate::{
+    DecisionProviderV1, DecisionRequestV1, DecisionResponseV1,
+    client::{self, missing_token},
+    token::stdb_decision_token_v1,
+};
+use spacetimedb::{Identity, ProcedureContext, ReducerContext, ScheduleAt, SpacetimeType, Table, Timestamp, procedure, table};
+use std::time::Duration;
+use stdb_error::{DbError, DbResult, ResultExt};
+use stdb_signal::{Signal, SignalExt};
+use stdb_validate::{ValidateExt, validate_str, validate_u32, validate_u64};
+
+const MAX_TAG_LEN: u64 = 256;
+const MAX_ATTEMPTS: u32 = 10;
+// An attempt is a few short transactions plus one HTTP call that the platform cuts off at 500 ms. The next
+// attempt must not start while the previous one can still be running, so the delay has a floor well above that.
+const MIN_RETRY_DELAY_MILLIS: u64 = 2_000;
+const MAX_RETRY_DELAY_MILLIS: u64 = 3_600_000;
+const DEFAULT_RETRY_DELAY_MILLIS: u64 = 5_000;
+
+/// How often a queued request is tried, and how long to wait between tries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, SpacetimeType)]
+pub struct DecisionRetryV1 {
+    /// Total tries, from 1 (no retry) to 10.
+    pub max_attempts: u32,
+    /// Wait between the start of one try and the start of the next, from 2 seconds to 1 hour.
+    pub delay_millis: u64,
+}
+
+impl DecisionRetryV1 {
+    /// One try. A try that never finishes still ends as a `Failed` outcome after the default delay.
+    pub const ONCE: Self = Self {
+        max_attempts: 1,
+        delay_millis: DEFAULT_RETRY_DELAY_MILLIS,
+    };
+
+    #[must_use = "a validation result must be checked"]
+    pub fn validate(&self) -> DbResult<()> {
+        validate_u32("retry.max_attempts", self.max_attempts, 1, MAX_ATTEMPTS)?;
+        validate_u64(
+            "retry.delay_millis",
+            self.delay_millis,
+            MIN_RETRY_DELAY_MILLIS,
+            MAX_RETRY_DELAY_MILLIS,
+        )
+    }
+}
+
+/// How a queued request ended. A provider or network failure is an outcome, not a lost request.
+#[derive(Debug, Clone, PartialEq, SpacetimeType)]
+pub enum DecisionOutcomeV1 {
+    Succeeded(DecisionResponseV1),
+    /// The error message, including the `E###` code.
+    Failed(String),
+}
+
+/// A request that has no outcome yet. The row stays until the result is saved, so a try that dies
+/// half-way can be picked up again.
+#[table(accessor = stdb_decision_request_v1, name = "stdb_decision_request_v1", private)]
+#[derive(Debug)]
+pub struct StdbDecisionRequestV1 {
+    #[primary_key]
+    #[auto_inc]
+    pub request_id: u64,
+    /// Who queued it. In the scheduled procedure, `ctx.sender()` is the module itself.
+    pub requester: Identity,
+    pub request: DecisionRequestV1,
+    /// Opaque text that comes back in [`DecisionCompletedV1`], for example the id of the row you are deciding on.
+    pub tag: String,
+    pub retry: DecisionRetryV1,
+    /// Tries started so far.
+    pub attempts: u32,
+    pub created_at: Timestamp,
+}
+
+/// One scheduled try of a request. The scheduler deletes the row before the procedure starts, which is
+/// why the request itself lives in [`StdbDecisionRequestV1`].
+#[table(
+    accessor = stdb_decision_attempt_v1,
+    name = "stdb_decision_attempt_v1",
+    private,
+    scheduled(stdb_decision_attempt_run_v1)
+)]
+#[derive(Debug)]
+pub struct StdbDecisionAttemptV1 {
+    #[primary_key]
+    #[auto_inc]
+    pub attempt_id: u64,
+    pub scheduled_at: ScheduleAt,
+    pub request_id: u64,
+}
+
+/// The outcome of one request. Delete the row once your handler has used it.
+#[table(accessor = stdb_decision_result_v1, name = "stdb_decision_result_v1", private)]
+#[derive(Debug)]
+pub struct StdbDecisionResultV1 {
+    #[primary_key]
+    pub request_id: u64,
+    pub requester: Identity,
+    pub provider: DecisionProviderV1,
+    pub tag: String,
+    pub outcome: DecisionOutcomeV1,
+    pub attempts: u32,
+    pub requested_at: Timestamp,
+    pub completed_at: Timestamp,
+}
+
+/// Emitted through `stdb-signal` once the result row is saved, exactly once per request. Handle it in
+/// your route: that handler is the code that runs when the answer returns, in its own transaction, like a reducer.
+#[derive(Debug, Clone)]
+pub struct DecisionCompletedV1 {
+    pub request_id: u64,
+    pub requester: Identity,
+    pub tag: String,
+    pub outcome: DecisionOutcomeV1,
+    pub attempts: u32,
+}
+impl Signal for DecisionCompletedV1 {}
+
+/// Workflow 2: queue a request from any reducer. A scheduled procedure calls the provider, saves the
+/// result and emits [`DecisionCompletedV1`].
+pub trait DecisionQueueExt {
+    /// Queues `request` for one try and returns its `request_id`. The request runs after the current
+    /// transaction commits, and is dropped if the transaction rolls back.
+    ///
+    /// Fails right away when the request is invalid or no token is registered for its provider.
+    fn request_decision(&self, request: DecisionRequestV1, tag: &str) -> DbResult<u64> {
+        self.request_decision_with_retry(request, tag, DecisionRetryV1::ONCE)
+    }
+
+    /// Like [`Self::request_decision`], and tries again after `retry.delay_millis` when a try fails in a way
+    /// that can pass: no connection, a timeout, a rate limit or a provider-side error. A rejected key, a bad
+    /// request or an answer that doesn't parse is final on the first try.
+    ///
+    /// The provider can be called more than once for one request. The handler still runs once.
+    fn request_decision_with_retry(&self, request: DecisionRequestV1, tag: &str, retry: DecisionRetryV1) -> DbResult<u64>;
+}
+
+impl DecisionQueueExt for ReducerContext {
+    fn request_decision_with_retry(&self, request: DecisionRequestV1, tag: &str, retry: DecisionRetryV1) -> DbResult<u64> {
+        validate_queued(&request, tag, &retry)?;
+
+        let provider = request.provider;
+        if self.db.stdb_decision_token_v1().provider().find(provider).is_none() {
+            return Err(missing_token(provider));
+        }
+
+        let queued = self
+            .db
+            .stdb_decision_request_v1()
+            .try_insert(StdbDecisionRequestV1 {
+                request_id: 0,
+                requester: self.sender(),
+                request,
+                tag: tag.to_string(),
+                retry,
+                attempts: 0,
+                created_at: self.timestamp,
+            })
+            .map_internal_ctx(format!("failed to queue a {} decision request", provider.label()))?;
+        schedule_attempt(self, queued.request_id, Duration::ZERO)?;
+
+        log::debug!(
+            "decision request queued: request_id={}, provider={}, sender={}",
+            queued.request_id,
+            provider.label(),
+            queued.requester
+        );
+        Ok(queued.request_id)
+    }
+}
+
+#[must_use = "a validation result must be checked"]
+fn validate_queued(request: &DecisionRequestV1, tag: &str, retry: &DecisionRetryV1) -> DbResult<()> {
+    request.validate()?;
+    validate_str("tag", tag, 0, MAX_TAG_LEN)?;
+    retry.validate()
+}
+
+fn schedule_attempt(ctx: &ReducerContext, request_id: u64, delay: Duration) -> DbResult<()> {
+    ctx.db
+        .stdb_decision_attempt_v1()
+        .try_insert(StdbDecisionAttemptV1 {
+            attempt_id: 0,
+            scheduled_at: (ctx.timestamp + delay).into(),
+            request_id,
+        })
+        .map(|_| ())
+        .map_internal_ctx(format!("failed to schedule a try of decision request {request_id}"))
+}
+
+#[procedure(name = "stdb_decision_attempt_run_v1")]
+pub fn stdb_decision_attempt_run_v1(ctx: &mut ProcedureContext, job: StdbDecisionAttemptV1) {
+    // Nobody reads a scheduled procedure's return value, so a failure is raised as a panic to reach the module log.
+    if let Err(err) = run(ctx, job.request_id) {
+        panic!("decision request {} failed to complete: {err}", job.request_id);
+    }
+}
+
+/// What the request needs when one of its scheduled tries fires.
+enum Step {
+    /// Already has a result. This try was the safety net of one that finished.
+    Done,
+    /// Call the provider.
+    Try {
+        request: DecisionRequestV1,
+        attempts: u32,
+        max_attempts: u32,
+    },
+    /// Every try was started and none saved a result, so the last one died half-way.
+    Abandoned { attempts: u32 },
+}
+
+fn run(ctx: &mut ProcedureContext, request_id: u64) -> DbResult<()> {
+    ctx.require_private_access()?;
+
+    match ctx.try_with_tx(|tx| begin_attempt(tx, request_id))? {
+        Step::Done => Ok(()),
+        Step::Abandoned { attempts } => {
+            let error = DbError::internal(format!("no answer after {attempts} tries; the last one did not finish"));
+            finish(ctx, request_id, DecisionOutcomeV1::Failed(error.to_string()))
+        },
+        Step::Try {
+            request,
+            attempts,
+            max_attempts,
+        } => match client::attempt(ctx, &request) {
+            Ok(response) => finish(ctx, request_id, DecisionOutcomeV1::Succeeded(response)),
+            Err(failure) => {
+                let retrying = will_retry(failure.transient, attempts, max_attempts);
+                log::warn!(
+                    "decision request failed: request_id={request_id}, provider={}, try={attempts}/{max_attempts}, \
+                     retrying={retrying}, error={}",
+                    request.provider.label(),
+                    failure.error
+                );
+                if retrying {
+                    // The next try is already scheduled by `begin_attempt`.
+                    return Ok(());
+                }
+                finish(ctx, request_id, DecisionOutcomeV1::Failed(failure.error.to_string()))
+            },
+        },
+    }
+}
+
+fn will_retry(transient: bool, attempts: u32, max_attempts: u32) -> bool {
+    transient && attempts < max_attempts
+}
+
+/// Counts the try and schedules the next one before the provider is called. If this try dies, fails in a
+/// way that can pass, or the host restarts, the scheduled one takes over. If it saves a result, the
+/// scheduled one finds no request and does nothing.
+fn begin_attempt(ctx: &ReducerContext, request_id: u64) -> DbResult<Step> {
+    let Some(mut queued) = ctx.db.stdb_decision_request_v1().request_id().find(request_id) else {
+        return Ok(Step::Done);
+    };
+    if queued.attempts >= queued.retry.max_attempts {
+        return Ok(Step::Abandoned {
+            attempts: queued.attempts,
+        });
+    }
+
+    queued.attempts += 1;
+    let queued = ctx.db.stdb_decision_request_v1().request_id().update(queued);
+    schedule_attempt(ctx, request_id, Duration::from_millis(queued.retry.delay_millis))?;
+
+    Ok(Step::Try {
+        request: queued.request,
+        attempts: queued.attempts,
+        max_attempts: queued.retry.max_attempts,
+    })
+}
+
+fn finish(ctx: &mut ProcedureContext, request_id: u64, outcome: DecisionOutcomeV1) -> DbResult<()> {
+    let completed_at = ctx.timestamp;
+    // The result is saved in its own transaction, before the handler runs, so a failing handler can't lose it.
+    let Some(completed) = ctx.try_with_tx(|tx| save_result(tx, request_id, &outcome, completed_at))? else {
+        return Ok(());
+    };
+
+    ctx.try_with_tx(|tx| tx.emit(completed.clone()))
+        .map_internal_ctx(format!("the handler of decision request {request_id} failed"))
+}
+
+/// Moves the request to the result table. Returns `None` when another try already did, so the handler
+/// runs once per request.
+fn save_result(
+    ctx: &ReducerContext,
+    request_id: u64,
+    outcome: &DecisionOutcomeV1,
+    completed_at: Timestamp,
+) -> DbResult<Option<DecisionCompletedV1>> {
+    let Some(queued) = ctx.db.stdb_decision_request_v1().request_id().find(request_id) else {
+        return Ok(None);
+    };
+    ctx.db.stdb_decision_request_v1().request_id().delete(request_id);
+
+    let result = ctx
+        .db
+        .stdb_decision_result_v1()
+        .try_insert(StdbDecisionResultV1 {
+            request_id,
+            requester: queued.requester,
+            provider: queued.request.provider,
+            tag: queued.tag,
+            outcome: outcome.clone(),
+            attempts: queued.attempts,
+            requested_at: queued.created_at,
+            completed_at,
+        })
+        .map_internal_ctx(format!("failed to save the result of decision request {request_id}"))?;
+
+    Ok(Some(DecisionCompletedV1 {
+        request_id,
+        requester: result.requester,
+        tag: result.tag,
+        outcome: result.outcome,
+        attempts: result.attempts,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::fixtures::request;
+
+    fn retry(max_attempts: u32, delay_millis: u64) -> DecisionRetryV1 {
+        DecisionRetryV1 {
+            max_attempts,
+            delay_millis,
+        }
+    }
+
+    #[test]
+    fn accepts_a_valid_request_with_an_empty_tag() {
+        assert!(validate_queued(&request(DecisionProviderV1::Jev), "", &DecisionRetryV1::ONCE).is_ok());
+    }
+
+    #[test]
+    fn rejects_a_tag_that_is_too_long() {
+        let tag = "t".repeat(257);
+
+        let err = validate_queued(&request(DecisionProviderV1::Jev), &tag, &DecisionRetryV1::ONCE)
+            .unwrap_err()
+            .to_string();
+
+        assert_eq!(err, "E418: Field 'tag' must be at most 256");
+    }
+
+    #[test]
+    fn rejects_an_invalid_request_before_checking_the_tag() {
+        let mut invalid = request(DecisionProviderV1::OpenAi);
+        invalid.questions.clear();
+
+        let err = validate_queued(&invalid, "ok", &DecisionRetryV1::ONCE)
+            .unwrap_err()
+            .to_string();
+
+        assert!(err.contains("Field 'questions'"), "{err}");
+    }
+
+    #[test]
+    fn accepts_the_retry_limits() {
+        assert!(retry(1, 2_000).validate().is_ok());
+        assert!(retry(10, 3_600_000).validate().is_ok());
+    }
+
+    #[test]
+    fn rejects_zero_or_too_many_attempts() {
+        assert_eq!(
+            retry(0, 5_000).validate().unwrap_err().to_string(),
+            "E418: Field 'retry.max_attempts' must be at least 1"
+        );
+        assert_eq!(
+            retry(11, 5_000).validate().unwrap_err().to_string(),
+            "E418: Field 'retry.max_attempts' must be at most 10"
+        );
+    }
+
+    #[test]
+    fn rejects_a_delay_that_could_overlap_a_running_try() {
+        let err = retry(3, 1_999).validate().unwrap_err().to_string();
+
+        assert_eq!(err, "E418: Field 'retry.delay_millis' must be at least 2000");
+    }
+
+    #[test]
+    fn retries_only_transient_failures_with_tries_left() {
+        assert!(will_retry(true, 1, 3));
+        assert!(will_retry(true, 2, 3));
+        assert!(!will_retry(true, 3, 3), "the last try is final");
+        assert!(!will_retry(false, 1, 3), "a permanent failure is final on the first try");
+        assert!(!will_retry(true, 1, 1), "one try means no retry");
+    }
+}

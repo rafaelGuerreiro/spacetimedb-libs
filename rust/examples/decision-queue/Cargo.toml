@@ -1,0 +1,18 @@
+[package]
+name = "example-decision-queue"
+description = "Example module: ticket triage with stdb-decision queued from a reducer."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+stdb-decision = { workspace = true, features = ["queue"] }
+stdb-error.workspace = true
+stdb-signal.workspace = true
+stdb-validate.workspace = true
+spacetimedb.workspace = true

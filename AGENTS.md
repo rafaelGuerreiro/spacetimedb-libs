@@ -6,9 +6,11 @@
 system, and a module adds only the crates it needs.
 
 - `rust/` is a Cargo workspace. Every crate lives in `rust/libs/<crate>`.
-- Crates: `stdb-error`, `stdb-uuid`, `stdb-validate`, `stdb-dice`, `stdb-duration`, `stdb-signal`. `stdb-match` and
-  `stdb-inventory` are placeholders.
+- Crates: `stdb-error`, `stdb-uuid`, `stdb-validate`, `stdb-dice`, `stdb-duration`, `stdb-signal`, `stdb-decision`.
+  `stdb-match` and `stdb-inventory` are placeholders.
 - All crates share one version from `[workspace.package]` in `rust/Cargo.toml`.
+- `rust/examples/` holds runnable example modules, also workspace members and never published. Each one uses the
+  crates the way a module should. Keep them building and tested, and update them when a crate's API changes.
 
 ## Commands
 
@@ -16,9 +18,9 @@ Run all commands from `rust/`.
 
 ```bash
 cargo +nightly fmt                                        # format (rustfmt.toml uses nightly options)
-cargo test --workspace                                    # native unit tests
-cargo check --workspace --target wasm32-unknown-unknown   # the target SpacetimeDB modules build for
-cargo clippy --workspace --all-targets
+cargo test --workspace --all-features                     # native unit tests (all-features covers opt-in features)
+cargo check --workspace --all-features --target wasm32-unknown-unknown  # the target SpacetimeDB modules build for
+cargo clippy --workspace --all-targets --all-features
 cargo package --workspace --no-verify --allow-dirty       # packaging dry run
 ```
 
@@ -29,7 +31,7 @@ Run fmt, the tests and the wasm check after every change. Never run `cargo publi
 - Write idiomatic Rust and follow `rust/.rustfmt.toml` (max width 128, crate-level import granularity).
 - Return `DbResult<T>` from fallible functions and reducers.
 - Prefer explicit types and meaningful variable names.
-- Use `#[must_use]` for validation functions.
+- Use `#[must_use = "..."]` with a reason for validation functions. A bare `#[must_use]` on a `DbResult` trips clippy.
 - Use extension traits on `ReducerContext` (for example `UuidExt`, `SignalExt`) to add behavior.
 - Get randomness, time and the sender from `ReducerContext`. Modules can't use std clocks or OS randomness.
 - Comments explain why, never what.
@@ -37,12 +39,19 @@ Run fmt, the tests and the wasm check after every change. Never run `cargo publi
 ## Tables and reducers
 
 - Table names start with `stdb_` to avoid conflicts with the app's tables.
-- After the prefix comes the visibility scope: `pub` (everyone can see), `own` (only owners can see), `priv` (only
-  the server can see).
-- Names end with a version number, for example `stdb_priv_deferred_signal_v1`.
-- Always set an explicit `name = "..."` on `#[table]` and `#[reducer]`. SpacetimeDB 2.x converts names by default
-  (`foo_v1` becomes `foo_v_1`).
-- Scheduled reducers also call `ctx.require_private_access()?` from `stdb-validate`.
+- After the prefix come the module (the crate's system) and the table name: `stdb_<module>_<table>_v<N>`, for example
+  `stdb_deferred_signal_v1`. The row struct is `Stdb<Module><Table>V<N>`, for example `StdbDeferredSignalV1`.
+- Every table is private: set `private` explicitly in `#[table(...)]`. Never use `public`, and keep visibility out of the
+  name.
+- Clients read data through views. A view is named `vw_` plus the table name (`vw_ticket_v1`), is declared `public`,
+  and returns only rows the caller owns: filter by `ctx.sender()` on an indexed column.
+- Library crates ship no view for a table that holds secrets (API tokens), only drives a scheduler, or can hold
+  text the app built from data a client must not see (decision requests and results). The app writes its own view.
+- Always set an explicit `name = "..."` on `#[table]`, `#[reducer]`, `#[procedure]` and `#[view]`. SpacetimeDB 2.x
+  converts names by default (`foo_v1` becomes `foo_v_1`).
+- Scheduled reducers and procedures also call `ctx.require_private_access()?` from `stdb-validate`.
+- SpacetimeDB deletes a scheduled row before its reducer or procedure starts. Work that must survive a failed run
+  keeps its state in a separate table (see `stdb-decision`'s request and attempt tables).
 
 ## Architecture
 
