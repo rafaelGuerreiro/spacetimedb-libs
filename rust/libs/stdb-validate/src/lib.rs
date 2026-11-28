@@ -103,28 +103,28 @@ pub enum ValidationError {
 
 impl ValidationError {
     pub fn required_field(name: impl Display) -> DbError {
-        ValidationError::RequiredField(name.to_string()).map_validation()
+        ValidationError::RequiredField(name.to_string()).map_validation_error()
     }
 
     pub fn field_too_small(name: impl Display, min_length: impl Display) -> DbError {
-        ValidationError::FieldTooSmall(name.to_string(), min_length.to_string()).map_validation()
+        ValidationError::FieldTooSmall(name.to_string(), min_length.to_string()).map_validation_error()
     }
 
     pub fn field_too_large(name: impl Display, max_length: impl Display) -> DbError {
-        ValidationError::FieldTooLarge(name.to_string(), max_length.to_string()).map_validation()
+        ValidationError::FieldTooLarge(name.to_string(), max_length.to_string()).map_validation_error()
     }
 
     pub fn invalid_uuid(name: impl Display) -> DbError {
-        ValidationError::InvalidUuid(name.to_string()).map_validation()
+        ValidationError::InvalidUuid(name.to_string()).map_validation_error()
     }
 
     pub fn field_duplicated(name: impl Display) -> DbError {
-        ValidationError::FieldDuplicated(name.to_string()).map_validation()
+        ValidationError::FieldDuplicated(name.to_string()).map_validation_error()
     }
 
     /// For rules with no variant of their own. `requirement` completes "Field 'x' ...", for example "must start with https://".
     pub fn field_invalid(name: impl Display, requirement: impl Display) -> DbError {
-        ValidationError::FieldInvalid(name.to_string(), requirement.to_string()).map_validation()
+        ValidationError::FieldInvalid(name.to_string(), requirement.to_string()).map_validation_error()
     }
 }
 

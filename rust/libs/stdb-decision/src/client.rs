@@ -112,11 +112,11 @@ fn send(
         .header("Authorization", format!("Bearer {}", credentials.api_key))
         .header("Content-Type", "application/json")
         .body(body)
-        .map_err(|err| Failure::permanent(err.map_internal_ctx(format!("failed to build the {label} request"))))?;
+        .map_err(|err| Failure::permanent(err.map_internal_error_ctx(format!("failed to build the {label} request"))))?;
 
     // SpacetimeDB cuts a procedure's HTTP request off at 500 ms, so a slow answer surfaces as this error.
     let response = ctx.http.send(http_request).map_err(|err| {
-        Failure::transient(err.map_internal_ctx(format!("request to {label} at {} failed", credentials.endpoint_url)))
+        Failure::transient(err.map_internal_error_ctx(format!("request to {label} at {} failed", credentials.endpoint_url)))
     })?;
 
     let (parts, body) = response.into_parts();
