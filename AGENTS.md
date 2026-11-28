@@ -42,7 +42,7 @@ Run fmt, the tests and the wasm check after every change. Never run `cargo publi
 - Names end with a version number, for example `stdb_priv_deferred_signal_v1`.
 - Always set an explicit `name = "..."` on `#[table]` and `#[reducer]`. SpacetimeDB 2.x converts names by default
   (`foo_v1` becomes `foo_v_1`).
-- Scheduled reducers also call `ctx.require_private_access()?` from `stdb-validate`.
+- Scheduled reducers also call `ctx.require_internal_access()?` from `stdb-validate`.
 
 ## Architecture
 

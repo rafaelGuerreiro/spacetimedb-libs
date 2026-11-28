@@ -1,4 +1,4 @@
-use spacetimedb::{ReducerContext, Uuid};
+use spacetimedb::{AuthCtx, ReducerContext, Uuid};
 use std::fmt::Display;
 use stdb_error::{DbError, DbResult, ErrorMapper};
 use thiserror::Error;
@@ -58,17 +58,21 @@ impl_validate_numeric!(validate_isize, isize);
 
 pub trait ValidateExt {
     #[must_use]
-    fn require_private_access(&self) -> DbResult<()>;
+    fn require_internal_access(&self) -> DbResult<()>;
 }
 
 impl ValidateExt for ReducerContext {
-    fn require_private_access(&self) -> DbResult<()> {
-        if self.sender() != self.database_identity() {
-            return Err(DbError::unauthorized());
-        }
-
-        Ok(())
+    fn require_internal_access(&self) -> DbResult<()> {
+        require_internal(self.sender_auth())
     }
+}
+
+fn require_internal(auth: &AuthCtx) -> DbResult<()> {
+    if !auth.is_internal() {
+        return Err("internal access required".map_forbidden());
+    }
+
+    Ok(())
 }
 
 #[derive(Debug, Error)]
@@ -107,6 +111,21 @@ impl ValidationError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn require_internal_access_accepts_internal_caller() {
+        assert!(ReducerContext::__dummy().require_internal_access().is_ok());
+    }
+
+    #[test]
+    fn require_internal_rejects_external_caller_with_e403() {
+        let auth = AuthCtx::from_jwt_payload(r#"{"iss":"issuer","sub":"subject"}"#.to_string());
+
+        assert_eq!(
+            require_internal(&auth).unwrap_err().to_string(),
+            "E403: internal access required"
+        );
+    }
 
     #[test]
     fn validate_uuid_rejects_sentinels() {
