@@ -2,7 +2,6 @@
 name = "stdb-decision"
 description = "Jev and OpenAI Decisions API client for SpacetimeDB modules: call it from a procedure, or queue requests from a reducer."
 readme = "README.md"
-documentation = "https://github.com/rafaelGuerreiro/spacetimedb-libs/tree/main/rust/libs/stdb-decision"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,8 +9,8 @@ homepage.workspace = true
 repository.workspace = true
 authors.workspace = true
 license.workspace = true
-keywords.workspace = true
-categories.workspace = true
+keywords = ["spacetimedb","openai","llm","jev"]
+categories = ["api-bindings","game-development"]
 
 [features]
 # Table-backed workflow: queue requests from a reducer, get the answer in a signal handler.
