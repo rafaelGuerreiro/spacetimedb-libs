@@ -9,8 +9,8 @@ homepage.workspace = true
 repository.workspace = true
 authors.workspace = true
 license.workspace = true
-keywords = ["spacetimedb","openai","llm","jev"]
-categories = ["api-bindings","game-development"]
+keywords = ["spacetimedb", "openai", "llm", "jev"]
+categories = ["api-bindings", "game-development"]
 
 [features]
 # Table-backed workflow: queue requests from a reducer, get the answer in a signal handler.

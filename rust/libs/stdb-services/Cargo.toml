@@ -9,8 +9,8 @@ homepage.workspace = true
 repository.workspace = true
 authors.workspace = true
 license.workspace = true
-keywords = ["spacetimedb","macro","services","reducer"]
-categories = ["development-tools","rust-patterns"]
+keywords = ["spacetimedb", "macro", "services", "reducer"]
+categories = ["development-tools", "rust-patterns"]
 
 [dependencies]
 spacetimedb.workspace = true

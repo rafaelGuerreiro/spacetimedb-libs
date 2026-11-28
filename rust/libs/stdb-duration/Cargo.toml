@@ -9,7 +9,7 @@ homepage.workspace = true
 repository.workspace = true
 authors.workspace = true
 license.workspace = true
-keywords = ["spacetimedb","duration","timestamp","time"]
+keywords = ["spacetimedb", "duration", "timestamp", "time"]
 categories = ["date-and-time"]
 
 [dependencies]

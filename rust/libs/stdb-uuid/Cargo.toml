@@ -9,8 +9,8 @@ homepage.workspace = true
 repository.workspace = true
 authors.workspace = true
 license.workspace = true
-keywords = ["spacetimedb","uuid","uuid-v7","id"]
-categories = ["development-tools","game-development"]
+keywords = ["spacetimedb", "uuid", "uuid-v7", "id"]
+categories = ["development-tools", "game-development"]
 
 [dependencies]
 stdb-error.workspace = true

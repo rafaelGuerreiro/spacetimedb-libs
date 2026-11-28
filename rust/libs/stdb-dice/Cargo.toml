@@ -9,7 +9,7 @@ homepage.workspace = true
 repository.workspace = true
 authors.workspace = true
 license.workspace = true
-keywords = ["spacetimedb","dice","rng","random"]
+keywords = ["spacetimedb", "dice", "rng", "random"]
 categories = ["game-development"]
 
 [dependencies]

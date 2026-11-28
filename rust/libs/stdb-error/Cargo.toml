@@ -9,8 +9,8 @@ homepage.workspace = true
 repository.workspace = true
 authors.workspace = true
 license.workspace = true
-keywords = ["spacetimedb","error","result","error-handling"]
-categories = ["development-tools","rust-patterns"]
+keywords = ["spacetimedb", "error", "result", "error-handling"]
+categories = ["development-tools", "rust-patterns"]
 
 [dependencies]
 thiserror.workspace = true
