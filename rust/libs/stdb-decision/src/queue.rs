@@ -1,15 +1,9 @@
-#![expect(
-    unused_qualifications,
-    missing_docs,
-    reason = "the table, reducer and procedure macros generate undocumented items with fully qualified paths that the lints blame on the attribute"
-)]
-
 use crate::{
     DecisionProviderV1, DecisionRequestV1, DecisionResponseV1,
     client::{self, missing_token},
     token::stdb_decision_token_v1,
 };
-use spacetimedb::{Identity, ProcedureContext, ReducerContext, ScheduleAt, SpacetimeType, Table, Timestamp, procedure, table};
+use spacetimedb::{Identity, ProcedureContext, ReducerContext, SpacetimeType, Table, Timestamp};
 use std::time::Duration;
 use stdb_error::{DbError, DbResult, ResultExt};
 use stdb_signal::{Signal, SignalExt};
@@ -61,71 +55,99 @@ pub enum DecisionOutcomeV1 {
     Failed(String),
 }
 
-/// A request that has no outcome yet. The row stays until the result is saved, so a try that dies
-/// half-way can be picked up again.
-#[table(accessor = stdb_decision_request_v1, name = "stdb_decision_request_v1", private)]
-#[derive(Debug)]
-pub struct StdbDecisionRequestV1 {
-    /// Id handed back by the queue call.
-    #[primary_key]
-    #[auto_inc]
-    pub request_id: u64,
-    /// Who queued it. In the scheduled procedure, `ctx.sender()` is the module itself.
-    pub requester: Identity,
-    /// What was asked.
-    pub request: DecisionRequestV1,
-    /// Opaque text that comes back in [`DecisionCompletedV1`], for example the id of the row you are deciding on.
-    pub tag: String,
-    /// How many tries and how long to wait between them.
-    pub retry: DecisionRetryV1,
-    /// Tries started so far.
-    pub attempts: u32,
-    /// When the request was queued.
-    pub created_at: Timestamp,
-}
-
-/// One scheduled try of a request. The scheduler deletes the row before the procedure starts, which is
-/// why the request itself lives in [`StdbDecisionRequestV1`].
-#[table(
-    accessor = stdb_decision_attempt_v1,
-    name = "stdb_decision_attempt_v1",
-    private,
-    scheduled(stdb_decision_attempt_run_v1)
+#[expect(
+    unused_qualifications,
+    missing_docs,
+    reason = "the table and procedure macros generate undocumented items with fully qualified paths that the lints blame on the attribute"
 )]
-#[derive(Debug)]
-pub struct StdbDecisionAttemptV1 {
-    /// Id of the attempt row.
-    #[primary_key]
-    #[auto_inc]
-    pub attempt_id: u64,
-    /// When the try runs.
-    pub scheduled_at: ScheduleAt,
-    /// Request this try belongs to.
-    pub request_id: u64,
+mod table {
+    use super::{DecisionOutcomeV1, DecisionProviderV1, DecisionRequestV1, DecisionRetryV1, run};
+    use spacetimedb::{Identity, ProcedureContext, ScheduleAt, Timestamp, procedure, table};
+
+    /// A request that has no outcome yet. The row stays until the result is saved, so a try that dies
+    /// half-way can be picked up again.
+    #[table(accessor = stdb_decision_request_v1, name = "stdb_decision_request_v1", private)]
+    #[derive(Debug)]
+    pub struct StdbDecisionRequestV1 {
+        /// Id handed back by the queue call.
+        #[primary_key]
+        #[auto_inc]
+        pub request_id: u64,
+        /// Who queued it. In the scheduled procedure, `ctx.sender()` is the module itself.
+        pub requester: Identity,
+        /// What was asked.
+        pub request: DecisionRequestV1,
+        /// Opaque text that comes back in [`DecisionCompletedV1`], for example the id of the row you are deciding on.
+        pub tag: String,
+        /// How many tries and how long to wait between them.
+        pub retry: DecisionRetryV1,
+        /// Tries started so far.
+        pub attempts: u32,
+        /// When the request was queued.
+        pub created_at: Timestamp,
+    }
+
+    /// One scheduled try of a request. The scheduler deletes the row before the procedure starts, which is
+    /// why the request itself lives in [`StdbDecisionRequestV1`].
+    #[table(
+        accessor = stdb_decision_attempt_v1,
+        name = "stdb_decision_attempt_v1",
+        private,
+        scheduled(stdb_decision_attempt_run_v1)
+    )]
+    #[derive(Debug)]
+    pub struct StdbDecisionAttemptV1 {
+        /// Id of the attempt row.
+        #[primary_key]
+        #[auto_inc]
+        pub attempt_id: u64,
+        /// When the try runs.
+        pub scheduled_at: ScheduleAt,
+        /// Request this try belongs to.
+        pub request_id: u64,
+    }
+
+    /// The outcome of one request. Delete the row once your handler has used it.
+    #[table(accessor = stdb_decision_result_v1, name = "stdb_decision_result_v1", private)]
+    #[derive(Debug)]
+    pub struct StdbDecisionResultV1 {
+        /// Id of the request that produced this result.
+        #[primary_key]
+        pub request_id: u64,
+        /// Who queued the request.
+        pub requester: Identity,
+        /// Who answered.
+        pub provider: DecisionProviderV1,
+        /// The tag given when queuing.
+        pub tag: String,
+        /// How the request ended.
+        pub outcome: DecisionOutcomeV1,
+        /// Tries started.
+        pub attempts: u32,
+        /// When the request was queued.
+        pub requested_at: Timestamp,
+        /// When the outcome was saved.
+        pub completed_at: Timestamp,
+    }
+
+    /// Runs one scheduled try of a request.
+    #[procedure(name = "stdb_decision_attempt_run_v1")]
+    #[expect(
+        clippy::panic,
+        reason = "a scheduled procedure has no caller, so a panic is the only way to reach the module log"
+    )]
+    pub fn stdb_decision_attempt_run_v1(ctx: &mut ProcedureContext, job: StdbDecisionAttemptV1) {
+        // Nobody reads a scheduled procedure's return value, so a failure is raised as a panic to reach the module log.
+        if let Err(err) = run(ctx, job.request_id) {
+            panic!("decision request {} failed to complete: {err}", job.request_id);
+        }
+    }
 }
 
-/// The outcome of one request. Delete the row once your handler has used it.
-#[table(accessor = stdb_decision_result_v1, name = "stdb_decision_result_v1", private)]
-#[derive(Debug)]
-pub struct StdbDecisionResultV1 {
-    /// Id of the request that produced this result.
-    #[primary_key]
-    pub request_id: u64,
-    /// Who queued the request.
-    pub requester: Identity,
-    /// Who answered.
-    pub provider: DecisionProviderV1,
-    /// The tag given when queuing.
-    pub tag: String,
-    /// How the request ended.
-    pub outcome: DecisionOutcomeV1,
-    /// Tries started.
-    pub attempts: u32,
-    /// When the request was queued.
-    pub requested_at: Timestamp,
-    /// When the outcome was saved.
-    pub completed_at: Timestamp,
-}
+pub use table::{
+    StdbDecisionAttemptV1, StdbDecisionRequestV1, StdbDecisionResultV1, stdb_decision_attempt_run_v1, stdb_decision_attempt_v1,
+    stdb_decision_request_v1, stdb_decision_result_v1,
+};
 
 /// Emitted through `stdb-signal` once the result row is saved, exactly once per request. Handle it in
 /// your route: that handler is the code that runs when the answer returns, in its own transaction, like a reducer.
@@ -214,19 +236,6 @@ fn schedule_attempt(ctx: &ReducerContext, request_id: u64, delay: Duration) -> D
         })
         .map(|_| ())
         .map_internal_ctx(format!("failed to schedule a try of decision request {request_id}"))
-}
-
-/// Runs one scheduled try of a request.
-#[procedure(name = "stdb_decision_attempt_run_v1")]
-#[expect(
-    clippy::panic,
-    reason = "a scheduled procedure has no caller, so a panic is the only way to reach the module log"
-)]
-pub fn stdb_decision_attempt_run_v1(ctx: &mut ProcedureContext, job: StdbDecisionAttemptV1) {
-    // Nobody reads a scheduled procedure's return value, so a failure is raised as a panic to reach the module log.
-    if let Err(err) = run(ctx, job.request_id) {
-        panic!("decision request {} failed to complete: {err}", job.request_id);
-    }
 }
 
 /// What the request needs when one of its scheduled tries fires.

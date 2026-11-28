@@ -1,11 +1,5 @@
-#![expect(
-    unused_qualifications,
-    missing_docs,
-    reason = "the table, reducer and procedure macros generate undocumented items with fully qualified paths that the lints blame on the attribute"
-)]
-
 use crate::DecisionProviderV1;
-use spacetimedb::{ReducerContext, Table, Timestamp, table};
+use spacetimedb::{ReducerContext, Table};
 use std::fmt;
 use stdb_error::{DbError, DbResult, ResultExt};
 use stdb_validate::{ValidationError, validate_str};
@@ -14,21 +8,33 @@ const MAX_API_KEY_LEN: u64 = 512;
 const MAX_URL_LEN: u64 = 2_048;
 const MAX_MODEL_LEN: u64 = 256;
 
-/// The API token for one provider. The table is private: clients can't subscribe to it.
-#[table(accessor = stdb_decision_token_v1, name = "stdb_decision_token_v1", private)]
-pub struct StdbDecisionTokenV1 {
-    /// Provider the token belongs to.
-    #[primary_key]
-    pub provider: DecisionProviderV1,
-    /// Secret sent to the provider. Never logged.
-    pub api_key: String,
-    /// Full URL of the decisions endpoint. `None` uses the provider's own endpoint.
-    pub endpoint_url: Option<String>,
-    /// Model sent in the request. `None` uses the provider's default model.
-    pub model: Option<String>,
-    /// Last time the token was saved.
-    pub updated_at: Timestamp,
+#[expect(
+    unused_qualifications,
+    missing_docs,
+    reason = "the table macro generates an undocumented accessor trait with fully qualified paths that the lints blame on the attribute"
+)]
+mod table {
+    use crate::DecisionProviderV1;
+    use spacetimedb::{Timestamp, table};
+
+    /// The API token for one provider. The table is private: clients can't subscribe to it.
+    #[table(accessor = stdb_decision_token_v1, name = "stdb_decision_token_v1", private)]
+    pub struct StdbDecisionTokenV1 {
+        /// Provider the token belongs to.
+        #[primary_key]
+        pub provider: DecisionProviderV1,
+        /// Secret sent to the provider. Never logged.
+        pub api_key: String,
+        /// Full URL of the decisions endpoint. `None` uses the provider's own endpoint.
+        pub endpoint_url: Option<String>,
+        /// Model sent in the request. `None` uses the provider's default model.
+        pub model: Option<String>,
+        /// Last time the token was saved.
+        pub updated_at: Timestamp,
+    }
 }
+
+pub use table::{StdbDecisionTokenV1, stdb_decision_token_v1};
 
 // Hand-written so that logging a row can never print the key.
 impl fmt::Debug for StdbDecisionTokenV1 {
@@ -134,6 +140,7 @@ fn validate_token(api_key: &str, endpoint_url: Option<&str>, model: Option<&str>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use spacetimedb::Timestamp;
 
     #[test]
     fn debug_output_never_contains_the_api_key() {
