@@ -73,7 +73,7 @@ fn require_internal(auth: &AuthCtx) -> DbResult<()> {
 impl ValidateExt for ProcedureContext {
     fn require_internal_access(&self) -> DbResult<()> {
         if self.sender() != self.database_identity() {
-            return Err(DbError::unauthorized());
+            return Err("internal access required").map_forbidden();
         }
 
         Ok(())
