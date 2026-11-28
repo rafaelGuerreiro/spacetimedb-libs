@@ -5,7 +5,7 @@ Input validation helpers for SpacetimeDB reducers. Failures are returned as `DbE
 - `validate_str(name, value, min_length, max_length)`
 - `validate_u8` … `validate_u128`, `validate_usize`, `validate_i8` … `validate_i128`, `validate_isize`: `(name, value, min_value, max_value)`
 - `validate_uuid(name, uuid)`: rejects `Uuid::NIL` and `Uuid::MAX`
-- `ValidateExt::require_private_access()` on `ReducerContext`: only the database identity (the module itself, e.g. scheduled reducers) may call. Fails with `DbError::Unauthorized`.
+- `ValidateExt::require_internal_access()`: only internal callers (scheduled reducers and procedures) may call. On `ReducerContext` it uses `ctx.sender_auth().is_internal()`. `ProcedureContext` has no `sender_auth` in SpacetimeDB 2.14, so it compares sender with the database identity. Both fail with E403 (`DbError::Forbidden`).
 
 ```rust
 use stdb_error::DbResult;

@@ -49,7 +49,7 @@ Run fmt, the tests and the wasm check after every change. Never run `cargo publi
   text the app built from data a client must not see (decision requests and results). The app writes its own view.
 - Always set an explicit `name = "..."` on `#[table]`, `#[reducer]`, `#[procedure]` and `#[view]`. SpacetimeDB 2.x
   converts names by default (`foo_v1` becomes `foo_v_1`).
-- Scheduled reducers and procedures also call `ctx.require_private_access()?` from `stdb-validate`.
+- Scheduled reducers and procedures also call `ctx.require_internal_access()?` from `stdb-validate`.
 - SpacetimeDB deletes a scheduled row before its reducer or procedure starts. Work that must survive a failed run
   keeps its state in a separate table (see `stdb-decision`'s request and attempt tables).
 

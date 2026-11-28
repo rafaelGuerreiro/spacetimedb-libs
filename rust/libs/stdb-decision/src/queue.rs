@@ -211,7 +211,7 @@ enum Step {
 }
 
 fn run(ctx: &mut ProcedureContext, request_id: u64) -> DbResult<()> {
-    ctx.require_private_access()?;
+    ctx.require_internal_access()?;
 
     match ctx.try_with_tx(|tx| begin_attempt(tx, request_id))? {
         Step::Done => Ok(()),

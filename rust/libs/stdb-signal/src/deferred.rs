@@ -28,7 +28,7 @@ pub struct StdbDeferredSignalV1 {
 
 #[reducer(name = "stdb_deferred_signal_run_v1")]
 pub fn stdb_deferred_signal_run_v1(ctx: &ReducerContext, job: StdbDeferredSignalV1) -> DbResult<()> {
-    ctx.require_private_access()?;
+    ctx.require_internal_access()?;
     dispatch::route(ctx, &Dispatch::Deferred(&job))
 }
 

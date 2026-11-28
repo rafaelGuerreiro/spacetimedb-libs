@@ -1,6 +1,6 @@
-use spacetimedb::{ProcedureContext, ReducerContext, Uuid};
+use spacetimedb::{AuthCtx, ProcedureContext, ReducerContext, Uuid};
 use std::fmt::Display;
-use stdb_error::{DbError, DbResult, ErrorMapper};
+use stdb_error::{DbError, DbResult, ErrorMapper, ResultExt};
 use thiserror::Error;
 
 pub fn validate_str(name: impl Display, value: &str, min_length: u64, max_length: u64) -> DbResult<()> {
@@ -53,23 +53,27 @@ impl_validate_numeric!(validate_i128, i128);
 impl_validate_numeric!(validate_isize, isize);
 
 pub trait ValidateExt {
-    fn require_private_access(&self) -> DbResult<()>;
+    fn require_internal_access(&self) -> DbResult<()>;
 }
 
 impl ValidateExt for ReducerContext {
-    fn require_private_access(&self) -> DbResult<()> {
-        if self.sender() != self.database_identity() {
-            return Err(DbError::unauthorized());
-        }
-
-        Ok(())
+    fn require_internal_access(&self) -> DbResult<()> {
+        require_internal(self.sender_auth())
     }
 }
 
+fn require_internal(auth: &AuthCtx) -> DbResult<()> {
+    if !auth.is_internal() {
+        return Err("internal access required").map_forbidden();
+    }
+
+    Ok(())
+}
+
 impl ValidateExt for ProcedureContext {
-    fn require_private_access(&self) -> DbResult<()> {
+    fn require_internal_access(&self) -> DbResult<()> {
         if self.sender() != self.database_identity() {
-            return Err(DbError::unauthorized());
+            return Err("internal access required").map_forbidden();
         }
 
         Ok(())
@@ -127,6 +131,21 @@ impl ValidationError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn require_internal_access_accepts_internal_caller() {
+        assert!(ReducerContext::__dummy().require_internal_access().is_ok());
+    }
+
+    #[test]
+    fn require_internal_rejects_external_caller_with_e403() {
+        let auth = AuthCtx::from_jwt_payload(r#"{"iss":"issuer","sub":"subject"}"#.to_string());
+
+        assert_eq!(
+            require_internal(&auth).unwrap_err().to_string(),
+            "E403: internal access required"
+        );
+    }
 
     #[test]
     fn validate_uuid_rejects_sentinels() {
