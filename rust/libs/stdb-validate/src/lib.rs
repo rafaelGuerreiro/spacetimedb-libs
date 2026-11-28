@@ -115,12 +115,12 @@ impl ValidationError {
     }
 
     pub fn field_duplicated(name: impl Display) -> DbError {
-        ValidationError::FieldDuplicated(name.to_string()).map_validation()
+        ValidationError::FieldDuplicated(name.to_string()).map_validation_error()
     }
 
     /// For rules with no variant of their own. `requirement` completes "Field 'x' ...", for example "must start with https://".
     pub fn field_invalid(name: impl Display, requirement: impl Display) -> DbError {
-        ValidationError::FieldInvalid(name.to_string(), requirement.to_string()).map_validation()
+        ValidationError::FieldInvalid(name.to_string(), requirement.to_string()).map_validation_error()
     }
 }
 
