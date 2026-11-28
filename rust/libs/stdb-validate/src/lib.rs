@@ -1,6 +1,6 @@
 use spacetimedb::{AuthCtx, ReducerContext, Uuid};
 use std::fmt::Display;
-use stdb_error::{DbError, DbResult, ErrorMapper};
+use stdb_error::{DbError, DbResult, ErrorMapper, ResultExt};
 use thiserror::Error;
 
 #[must_use]
@@ -69,7 +69,7 @@ impl ValidateExt for ReducerContext {
 
 fn require_internal(auth: &AuthCtx) -> DbResult<()> {
     if !auth.is_internal() {
-        return Err("internal access required".map_forbidden());
+        return Err("internal access required").map_forbidden();
     }
 
     Ok(())
