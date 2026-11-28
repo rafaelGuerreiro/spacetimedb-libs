@@ -9,7 +9,6 @@ stdb_services::impl_services!(BillingServices, BillingServicesExt, billing);
 
 impl BillingServices<'_> {
     pub fn charge(&self, amount: u64) -> DbResult<()> {
-        // self.db, self.timestamp, ...
         Ok(())
     }
 }
