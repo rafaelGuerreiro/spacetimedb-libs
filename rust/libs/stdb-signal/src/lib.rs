@@ -17,7 +17,7 @@
 mod deferred;
 mod dispatch;
 
-pub use deferred::{StdbPrivDeferredSignalV1, stdb_priv_deferred_signal_run_v1, stdb_priv_deferred_signal_v1};
+pub use deferred::{StdbDeferredSignalV1, stdb_deferred_signal_run_v1, stdb_deferred_signal_v1};
 #[cfg(not(target_arch = "wasm32"))]
 pub use dispatch::set_native_route;
 pub use dispatch::{Dispatch, Route};

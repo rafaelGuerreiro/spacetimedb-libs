@@ -1,4 +1,4 @@
-use spacetimedb::{ReducerContext, Uuid};
+use spacetimedb::{ProcedureContext, ReducerContext, Uuid};
 use std::fmt::Display;
 use stdb_error::{DbError, DbResult, ErrorMapper};
 use thiserror::Error;
@@ -71,6 +71,16 @@ impl ValidateExt for ReducerContext {
     }
 }
 
+impl ValidateExt for ProcedureContext {
+    fn require_private_access(&self) -> DbResult<()> {
+        if self.sender() != self.database_identity() {
+            return Err(DbError::unauthorized());
+        }
+
+        Ok(())
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum ValidationError {
     #[error("Field '{0}' is required")]
@@ -84,6 +94,12 @@ pub enum ValidationError {
 
     #[error("Field '{0}' must be a valid UUID")]
     InvalidUuid(String),
+
+    #[error("Field '{0}' must be unique")]
+    FieldDuplicated(String),
+
+    #[error("Field '{0}' {1}")]
+    FieldInvalid(String, String),
 }
 
 impl ValidationError {
@@ -102,6 +118,15 @@ impl ValidationError {
     pub fn invalid_uuid(name: impl Display) -> DbError {
         ValidationError::InvalidUuid(name.to_string()).map_validation()
     }
+
+    pub fn field_duplicated(name: impl Display) -> DbError {
+        ValidationError::FieldDuplicated(name.to_string()).map_validation()
+    }
+
+    /// For rules with no variant of their own. `requirement` completes "Field 'x' ...", for example "must start with https://".
+    pub fn field_invalid(name: impl Display, requirement: impl Display) -> DbError {
+        ValidationError::FieldInvalid(name.to_string(), requirement.to_string()).map_validation()
+    }
 }
 
 #[cfg(test)]
@@ -112,6 +137,22 @@ mod tests {
     fn validate_uuid_rejects_sentinels() {
         assert!(validate_uuid("id", &Uuid::NIL).is_err());
         assert!(validate_uuid("id", &Uuid::MAX).is_err());
+    }
+
+    #[test]
+    fn field_duplicated_is_a_validation_error_with_the_field_name() {
+        assert_eq!(
+            ValidationError::field_duplicated("names[1]").to_string(),
+            "E418: Field 'names[1]' must be unique"
+        );
+    }
+
+    #[test]
+    fn field_invalid_puts_the_field_name_before_the_requirement() {
+        assert_eq!(
+            ValidationError::field_invalid("url", "must start with https://").to_string(),
+            "E418: Field 'url' must start with https://"
+        );
     }
 
     #[test]

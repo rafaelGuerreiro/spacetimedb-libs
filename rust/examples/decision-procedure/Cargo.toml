@@ -1,0 +1,17 @@
+[package]
+name = "example-decision-procedure"
+description = "Example module: ticket triage with stdb-decision called from a procedure."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+stdb-decision.workspace = true
+stdb-error.workspace = true
+stdb-validate.workspace = true
+spacetimedb.workspace = true

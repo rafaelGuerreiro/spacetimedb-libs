@@ -204,6 +204,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "example-decision-procedure"
+version = "0.2.0"
+dependencies = [
+ "spacetimedb",
+ "stdb-decision",
+ "stdb-error",
+ "stdb-validate",
+]
+
+[[package]]
+name = "example-decision-queue"
+version = "0.2.0"
+dependencies = [
+ "spacetimedb",
+ "stdb-decision",
+ "stdb-error",
+ "stdb-signal",
+ "stdb-validate",
+]
+
+[[package]]
 name = "find-msvc-tools"
 version = "0.1.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -493,6 +514,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba"
 dependencies = [
  "serde_core",
+ "serde_derive",
 ]
 
 [[package]]
@@ -656,6 +678,19 @@ dependencies = [
  "spacetimedb-primitives",
  "thiserror 1.0.69",
  "uuid",
+]
+
+[[package]]
+name = "stdb-decision"
+version = "0.2.0"
+dependencies = [
+ "log",
+ "serde",
+ "serde_json",
+ "spacetimedb",
+ "stdb-error",
+ "stdb-signal",
+ "stdb-validate",
 ]
 
 [[package]]
