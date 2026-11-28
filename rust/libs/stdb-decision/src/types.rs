@@ -18,7 +18,9 @@ const MAX_LEVELS: usize = 10;
 /// The service that answers a decision request. Each provider has its own API token.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, SpacetimeType)]
 pub enum DecisionProviderV1 {
+    /// Jev.
     Jev,
+    /// OpenAI.
     OpenAi,
 }
 
@@ -48,17 +50,22 @@ impl DecisionProviderV1 {
 /// One option of a choice question.
 #[derive(Debug, Clone, PartialEq, SpacetimeType)]
 pub struct DecisionChoiceV1 {
+    /// What the model sends back when it picks this option.
     pub value: String,
+    /// Helps the model tell the options apart.
     pub description: Option<String>,
 }
 
 /// One level of a score question. Levels are ordered, lowest first.
 #[derive(Debug, Clone, PartialEq, SpacetimeType)]
 pub struct DecisionLevelV1 {
+    /// Name of the level.
     pub label: String,
+    /// Helps the model tell the levels apart.
     pub description: Option<String>,
 }
 
+/// The answer shape of a question.
 #[derive(Debug, Clone, PartialEq, SpacetimeType)]
 pub enum DecisionQuestionKindV1 {
     /// A yes/no question. The answer is the probability of "yes".
@@ -69,23 +76,29 @@ pub enum DecisionQuestionKindV1 {
     Score(Vec<DecisionLevelV1>),
 }
 
+/// One question about the state.
 #[derive(Debug, Clone, PartialEq, SpacetimeType)]
 pub struct DecisionQuestionV1 {
     /// Unique in the request. Answers are matched back to questions by this name.
     pub name: String,
+    /// What to evaluate.
     pub instructions: String,
+    /// The answer shape.
     pub kind: DecisionQuestionKindV1,
 }
 
 impl DecisionQuestionV1 {
+    /// A yes/no question.
     pub fn predicate(name: impl Into<String>, instructions: impl Into<String>) -> Self {
         Self::new(name, instructions, DecisionQuestionKindV1::Predicate)
     }
 
+    /// A question with one answer out of `choices`.
     pub fn choice(name: impl Into<String>, instructions: impl Into<String>, choices: Vec<DecisionChoiceV1>) -> Self {
         Self::new(name, instructions, DecisionQuestionKindV1::Choice(choices))
     }
 
+    /// A question rated on ordered `levels`, lowest first.
     pub fn score(name: impl Into<String>, instructions: impl Into<String>, levels: Vec<DecisionLevelV1>) -> Self {
         Self::new(name, instructions, DecisionQuestionKindV1::Score(levels))
     }
@@ -102,9 +115,11 @@ impl DecisionQuestionV1 {
 /// What to ask and who to ask. This is the argument of both workflows.
 #[derive(Debug, Clone, PartialEq, SpacetimeType)]
 pub struct DecisionRequestV1 {
+    /// Who answers.
     pub provider: DecisionProviderV1,
     /// The content to evaluate. Plain text; send JSON as a JSON string.
     pub state: String,
+    /// What to ask about the state.
     pub questions: Vec<DecisionQuestionV1>,
 }
 
@@ -173,21 +188,28 @@ fn validate_options<'a>(
     Ok(())
 }
 
+/// Answer to a predicate question.
 #[derive(Debug, Clone, PartialEq, SpacetimeType)]
 pub struct DecisionPredicateAnswerV1 {
+    /// Name of the question.
     pub name: String,
     /// Probability that the statement is true, from 0 to 1.
     pub probability: f64,
 }
 
+/// Probability of one option of a choice question.
 #[derive(Debug, Clone, PartialEq, SpacetimeType)]
 pub struct DecisionChoiceProbabilityV1 {
+    /// The `value` of the option.
     pub value: String,
+    /// From 0 to 1.
     pub probability: f64,
 }
 
+/// Answer to a choice question.
 #[derive(Debug, Clone, PartialEq, SpacetimeType)]
 pub struct DecisionChoiceAnswerV1 {
+    /// Name of the question.
     pub name: String,
     /// The `value` of the selected option.
     pub choice: String,
@@ -197,16 +219,21 @@ pub struct DecisionChoiceAnswerV1 {
     pub probabilities: Vec<DecisionChoiceProbabilityV1>,
 }
 
+/// Probability of one level of a score question.
 #[derive(Debug, Clone, PartialEq, SpacetimeType)]
 pub struct DecisionScoreProbabilityV1 {
+    /// The `label` of the level.
     pub label: String,
     /// Zero-based index of the level.
     pub value: i64,
+    /// From 0 to 1.
     pub probability: f64,
 }
 
+/// Answer to a score question.
 #[derive(Debug, Clone, PartialEq, SpacetimeType)]
 pub struct DecisionScoreAnswerV1 {
+    /// Name of the question.
     pub name: String,
     /// Probability-weighted level index, so it can fall between two levels.
     pub score: f64,
@@ -216,32 +243,43 @@ pub struct DecisionScoreAnswerV1 {
     pub probabilities: Vec<DecisionScoreProbabilityV1>,
 }
 
+/// Answer to a question the provider declined.
 #[derive(Debug, Clone, PartialEq, SpacetimeType)]
 pub struct DecisionRefusalAnswerV1 {
+    /// Name of the question.
     pub name: String,
 }
 
 /// One answer per question, in question order.
 #[derive(Debug, Clone, PartialEq, SpacetimeType)]
 pub enum DecisionAnswerV1 {
+    /// Answer to a predicate question.
     Predicate(DecisionPredicateAnswerV1),
+    /// Answer to a choice question.
     Choice(DecisionChoiceAnswerV1),
+    /// Answer to a score question.
     Score(DecisionScoreAnswerV1),
     /// The provider declined this question. The other questions still have answers.
     Refusal(DecisionRefusalAnswerV1),
 }
 
+/// Tokens the provider billed for one response.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, SpacetimeType)]
 pub struct DecisionUsageV1 {
+    /// Tokens sent.
     pub input_tokens: u64,
+    /// Tokens received.
     pub output_tokens: u64,
 }
 
+/// What the provider answered.
 #[derive(Debug, Clone, PartialEq, SpacetimeType)]
 pub struct DecisionResponseV1 {
     /// The model version the provider reports.
     pub model: String,
+    /// One per question.
     pub answers: Vec<DecisionAnswerV1>,
+    /// Billed tokens.
     pub usage: DecisionUsageV1,
 }
 

@@ -1,3 +1,9 @@
+#![expect(
+    unused_qualifications,
+    missing_docs,
+    reason = "the table, reducer and procedure macros generate undocumented items with fully qualified paths that the lints blame on the attribute"
+)]
+
 use crate::DecisionProviderV1;
 use spacetimedb::{ReducerContext, Table, Timestamp, table};
 use std::fmt;
@@ -11,13 +17,16 @@ const MAX_MODEL_LEN: u64 = 256;
 /// The API token for one provider. The table is private: clients can't subscribe to it.
 #[table(accessor = stdb_decision_token_v1, name = "stdb_decision_token_v1", private)]
 pub struct StdbDecisionTokenV1 {
+    /// Provider the token belongs to.
     #[primary_key]
     pub provider: DecisionProviderV1,
+    /// Secret sent to the provider. Never logged.
     pub api_key: String,
     /// Full URL of the decisions endpoint. `None` uses the provider's own endpoint.
     pub endpoint_url: Option<String>,
     /// Model sent in the request. `None` uses the provider's default model.
     pub model: Option<String>,
+    /// Last time the token was saved.
     pub updated_at: Timestamp,
 }
 
@@ -34,6 +43,7 @@ impl fmt::Debug for StdbDecisionTokenV1 {
     }
 }
 
+/// Saves and removes provider API tokens.
 pub trait DecisionTokenExt {
     /// Saves the API token for `provider`, replacing the previous one.
     ///

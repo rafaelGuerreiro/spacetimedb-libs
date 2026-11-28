@@ -17,3 +17,6 @@ categories.workspace = true
 spacetimedb.workspace = true
 log.workspace = true
 thiserror.workspace = true
+
+[lints]
+workspace = true

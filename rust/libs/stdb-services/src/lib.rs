@@ -1,6 +1,9 @@
+//! Declares a services struct and the context extension trait that builds it.
+
 #[doc(hidden)]
 pub use spacetimedb;
 
+/// Declares the extension trait `$link_trait` whose `$link_fn` builds `$services` from a reducer context.
 #[macro_export]
 macro_rules! impl_services {
     ($services:ident, $link_trait:ident, $link_fn:ident) => {

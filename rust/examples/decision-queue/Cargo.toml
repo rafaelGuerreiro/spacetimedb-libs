@@ -16,3 +16,6 @@ stdb-error.workspace = true
 stdb-signal.workspace = true
 stdb-validate.workspace = true
 spacetimedb.workspace = true
+
+[lints]
+workspace = true

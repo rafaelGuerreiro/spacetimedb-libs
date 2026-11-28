@@ -20,11 +20,11 @@ Run all commands from `rust/`.
 cargo +nightly fmt                                        # format (rustfmt.toml uses nightly options)
 cargo test --workspace --all-features                     # native unit tests (all-features covers opt-in features)
 cargo check --workspace --all-features --target wasm32-unknown-unknown  # the target SpacetimeDB modules build for
-cargo clippy --workspace --all-targets --all-features
+cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo package --workspace --no-verify --allow-dirty       # packaging dry run
 ```
 
-Run fmt, the tests and the wasm check after every change. Never run `cargo publish`.
+Run fmt, clippy, the tests and the wasm check after every change. Never run `cargo publish`.
 
 ## Code style
 

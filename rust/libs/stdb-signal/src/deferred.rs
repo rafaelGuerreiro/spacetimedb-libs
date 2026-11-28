@@ -1,3 +1,9 @@
+#![expect(
+    unused_qualifications,
+    missing_docs,
+    reason = "the table, reducer and procedure macros generate undocumented items with fully qualified paths that the lints blame on the attribute"
+)]
+
 use crate::{DeferredSignal, Dispatch, dispatch};
 use spacetimedb::{Identity, ReducerContext, ScheduleAt, Table, Timestamp, reducer, sats::bsatn, table};
 use std::time::Duration;
@@ -13,9 +19,11 @@ use stdb_validate::ValidateExt;
 )]
 #[derive(Debug)]
 pub struct StdbDeferredSignalV1 {
+    /// Id of the job row.
     #[primary_key]
     #[auto_inc]
     pub job_id: u64,
+    /// When the job runs.
     pub scheduled_at: ScheduleAt,
     /// `DeferredSignal::NAME` of the payload type.
     pub name: String,
@@ -23,9 +31,11 @@ pub struct StdbDeferredSignalV1 {
     pub payload: Vec<u8>,
     /// Who emitted it. In the scheduled reducer, `ctx.sender()` is the module itself.
     pub sender: Identity,
+    /// When the signal was deferred.
     pub created_at: Timestamp,
 }
 
+/// Runs one deferred signal through the route.
 #[reducer(name = "stdb_deferred_signal_run_v1")]
 pub fn stdb_deferred_signal_run_v1(ctx: &ReducerContext, job: StdbDeferredSignalV1) -> DbResult<()> {
     ctx.require_internal_access()?;

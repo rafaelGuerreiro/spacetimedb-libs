@@ -16,3 +16,6 @@ categories.workspace = true
 [dependencies]
 stdb-error.workspace = true
 spacetimedb.workspace = true
+
+[lints]
+workspace = true

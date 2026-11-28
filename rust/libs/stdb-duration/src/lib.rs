@@ -1,3 +1,5 @@
+//! Duration and timestamp helpers for reducers.
+
 use spacetimedb::Timestamp;
 use std::time::Duration;
 
@@ -6,15 +8,21 @@ const MINS_PER_HOUR: u64 = 60;
 const HOURS_PER_DAY: u64 = 24;
 const DAYS_PER_WEEK: u64 = 7;
 
+/// Duration constructors for weeks, days, hours and minutes.
 pub trait DurationExt {
+    /// A duration of the given number of weeks. Panics on overflow, like the `std` constructors.
     fn from_weeks_ext(weeks: u64) -> Self;
+    /// A duration of the given number of days. Panics on overflow, like the `std` constructors.
     fn from_days_ext(days: u64) -> Self;
+    /// A duration of the given number of hours. Panics on overflow, like the `std` constructors.
     fn from_hours_ext(hours: u64) -> Self;
+    /// A duration of the given number of minutes. Panics on overflow, like the `std` constructors.
     fn from_mins_ext(minutes: u64) -> Self;
 }
 
 impl DurationExt for Duration {
     #[inline]
+    #[expect(clippy::panic, reason = "mirrors the overflow panic of std's Duration constructors")]
     fn from_weeks_ext(weeks: u64) -> Duration {
         if weeks > u64::MAX / (SECS_PER_MINUTE * MINS_PER_HOUR * HOURS_PER_DAY * DAYS_PER_WEEK) {
             panic!("overflow in Duration::from_weeks");
@@ -24,6 +32,7 @@ impl DurationExt for Duration {
     }
 
     #[inline]
+    #[expect(clippy::panic, reason = "mirrors the overflow panic of std's Duration constructors")]
     fn from_days_ext(days: u64) -> Duration {
         if days > u64::MAX / (SECS_PER_MINUTE * MINS_PER_HOUR * HOURS_PER_DAY) {
             panic!("overflow in Duration::from_days");
@@ -33,6 +42,7 @@ impl DurationExt for Duration {
     }
 
     #[inline]
+    #[expect(clippy::panic, reason = "mirrors the overflow panic of std's Duration constructors")]
     fn from_hours_ext(hours: u64) -> Duration {
         if hours > u64::MAX / (SECS_PER_MINUTE * MINS_PER_HOUR) {
             panic!("overflow in Duration::from_hours");
@@ -42,6 +52,7 @@ impl DurationExt for Duration {
     }
 
     #[inline]
+    #[expect(clippy::panic, reason = "mirrors the overflow panic of std's Duration constructors")]
     fn from_mins_ext(mins: u64) -> Duration {
         if mins > u64::MAX / SECS_PER_MINUTE {
             panic!("overflow in Duration::from_mins");
@@ -51,7 +62,9 @@ impl DurationExt for Duration {
     }
 }
 
+/// Timestamp rounding helpers.
 pub trait TimestampExt {
+    /// The start of the same UTC day.
     fn into_midnight(self) -> Self;
 }
 

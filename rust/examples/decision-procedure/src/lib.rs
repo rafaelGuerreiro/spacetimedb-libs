@@ -7,6 +7,12 @@
 //! spacetime call <db> triage '{"openAi": {}}' '"I cancelled on the 28th and I am still being charged."'
 //! ```
 
+#![expect(
+    unused_qualifications,
+    missing_docs,
+    reason = "the table, reducer and procedure macros generate undocumented items with fully qualified paths that the lints blame on the attribute"
+)]
+
 use spacetimedb::{Identity, ProcedureContext, ReducerContext, SpacetimeType, Table, procedure, reducer, table};
 use stdb_decision::{
     DecisionAnswerV1, DecisionChoiceV1, DecisionLevelV1, DecisionProcedureExt, DecisionProviderV1, DecisionQuestionV1,

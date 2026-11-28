@@ -1,8 +1,12 @@
+//! The error type shared by SpacetimeDB reducers and the extension traits that build it.
+
 use std::fmt::Display;
 use thiserror::Error;
 
+/// Result of a fallible reducer or helper.
 pub type DbResult<T> = Result<T, DbError>;
 
+/// Error returned to clients, with one variant per HTTP-like status code.
 #[derive(Debug, Error)]
 pub enum DbError {
     /// 400 Bad Request - Client sent an invalid request
@@ -39,14 +43,17 @@ pub enum DbError {
 }
 
 impl DbError {
+    /// 401 with a generic message.
     pub fn unauthorized() -> Self {
         DbError::Unauthorized("Unauthorized".to_string())
     }
 
+    /// 401 that names the sender and the reason.
     pub fn unauthorized_for(sender: impl Display, reason: impl Into<String>) -> Self {
         DbError::Unauthorized(format!("Unauthorized (sender={sender}): {}", reason.into()))
     }
 
+    /// 500 with the given message.
     pub fn internal(message: impl Into<String>) -> Self {
         DbError::Internal(message.into())
     }
@@ -56,34 +63,42 @@ impl DbError {
 pub trait ErrorMapper {
     /// Maps the error to DbError::BadRequest
     fn map_bad_request_error(self) -> DbError;
+    /// Same as the variant above, with context prepended to the message.
     fn map_bad_request_error_ctx(self, error_ctx: impl Display) -> DbError;
 
     /// Maps the error to DbError::Unauthorized
     fn map_unauthorized_error(self) -> DbError;
+    /// Same as the variant above, with context prepended to the message.
     fn map_unauthorized_error_ctx(self, error_ctx: impl Display) -> DbError;
 
     /// Maps the error to DbError::Forbidden
     fn map_forbidden_error(self) -> DbError;
+    /// Same as the variant above, with context prepended to the message.
     fn map_forbidden_error_ctx(self, error_ctx: impl Display) -> DbError;
 
     /// Maps the error to DbError::NotFound
     fn map_not_found_error(self) -> DbError;
+    /// Same as the variant above, with context prepended to the message.
     fn map_not_found_error_ctx(self, error_ctx: impl Display) -> DbError;
 
     /// Maps the error to DbError::Conflict
     fn map_conflict_error(self) -> DbError;
+    /// Same as the variant above, with context prepended to the message.
     fn map_conflict_error_ctx(self, error_ctx: impl Display) -> DbError;
 
     /// Maps the error to DbError::Validation
     fn map_validation_error(self) -> DbError;
+    /// Same as the variant above, with context prepended to the message.
     fn map_validation_error_ctx(self, error_ctx: impl Display) -> DbError;
 
     /// Maps the error to DbError::RateLimited
     fn map_rate_limited_error(self) -> DbError;
+    /// Same as the variant above, with context prepended to the message.
     fn map_rate_limited_error_ctx(self, error_ctx: impl Display) -> DbError;
 
     /// Maps the error to DbError::Internal
     fn map_internal_error(self) -> DbError;
+    /// Same as the variant above, with context prepended to the message.
     fn map_internal_error_ctx(self, error_ctx: impl Display) -> DbError;
 }
 
@@ -160,34 +175,42 @@ where
 pub trait ResultExt<T, E: Display> {
     /// Maps an error to DbError::BadRequest
     fn map_bad_request(self) -> DbResult<T>;
+    /// Same as the variant above, with context prepended to the message.
     fn map_bad_request_ctx(self, error_ctx: impl Display) -> DbResult<T>;
 
     /// Maps an error to DbError::Unauthorized
     fn map_unauthorized(self) -> DbResult<T>;
+    /// Same as the variant above, with context prepended to the message.
     fn map_unauthorized_ctx(self, error_ctx: impl Display) -> DbResult<T>;
 
     /// Maps an error to DbError::Forbidden
     fn map_forbidden(self) -> DbResult<T>;
+    /// Same as the variant above, with context prepended to the message.
     fn map_forbidden_ctx(self, error_ctx: impl Display) -> DbResult<T>;
 
     /// Maps an error to DbError::NotFound
     fn map_not_found(self) -> DbResult<T>;
+    /// Same as the variant above, with context prepended to the message.
     fn map_not_found_ctx(self, error_ctx: impl Display) -> DbResult<T>;
 
     /// Maps an error to DbError::Conflict
     fn map_conflict(self) -> DbResult<T>;
+    /// Same as the variant above, with context prepended to the message.
     fn map_conflict_ctx(self, error_ctx: impl Display) -> DbResult<T>;
 
     /// Maps an error to DbError::Validation
     fn map_validation(self) -> DbResult<T>;
+    /// Same as the variant above, with context prepended to the message.
     fn map_validation_ctx(self, error_ctx: impl Display) -> DbResult<T>;
 
     /// Maps an error to DbError::RateLimited
     fn map_rate_limited(self) -> DbResult<T>;
+    /// Same as the variant above, with context prepended to the message.
     fn map_rate_limited_ctx(self, error_ctx: impl Display) -> DbResult<T>;
 
     /// Maps an error to DbError::Internal
     fn map_internal(self) -> DbResult<T>;
+    /// Same as the variant above, with context prepended to the message.
     fn map_internal_ctx(self, error_ctx: impl Display) -> DbResult<T>;
 }
 
@@ -196,7 +219,7 @@ where
     E: Display,
 {
     fn map_bad_request(self) -> DbResult<T> {
-        self.map_err(|e| e.map_bad_request_error())
+        self.map_err(ErrorMapper::map_bad_request_error)
     }
 
     fn map_bad_request_ctx(self, error_ctx: impl Display) -> DbResult<T> {
@@ -204,7 +227,7 @@ where
     }
 
     fn map_unauthorized(self) -> DbResult<T> {
-        self.map_err(|e| e.map_unauthorized_error())
+        self.map_err(ErrorMapper::map_unauthorized_error)
     }
 
     fn map_unauthorized_ctx(self, error_ctx: impl Display) -> DbResult<T> {
@@ -212,7 +235,7 @@ where
     }
 
     fn map_forbidden(self) -> DbResult<T> {
-        self.map_err(|e| e.map_forbidden_error())
+        self.map_err(ErrorMapper::map_forbidden_error)
     }
 
     fn map_forbidden_ctx(self, error_ctx: impl Display) -> DbResult<T> {
@@ -220,7 +243,7 @@ where
     }
 
     fn map_not_found(self) -> DbResult<T> {
-        self.map_err(|e| e.map_not_found_error())
+        self.map_err(ErrorMapper::map_not_found_error)
     }
 
     fn map_not_found_ctx(self, error_ctx: impl Display) -> DbResult<T> {
@@ -228,7 +251,7 @@ where
     }
 
     fn map_conflict(self) -> DbResult<T> {
-        self.map_err(|e| e.map_conflict_error())
+        self.map_err(ErrorMapper::map_conflict_error)
     }
 
     fn map_conflict_ctx(self, error_ctx: impl Display) -> DbResult<T> {
@@ -236,7 +259,7 @@ where
     }
 
     fn map_validation(self) -> DbResult<T> {
-        self.map_err(|e| e.map_validation_error())
+        self.map_err(ErrorMapper::map_validation_error)
     }
 
     fn map_validation_ctx(self, error_ctx: impl Display) -> DbResult<T> {
@@ -244,7 +267,7 @@ where
     }
 
     fn map_rate_limited(self) -> DbResult<T> {
-        self.map_err(|e| e.map_rate_limited_error())
+        self.map_err(ErrorMapper::map_rate_limited_error)
     }
 
     fn map_rate_limited_ctx(self, error_ctx: impl Display) -> DbResult<T> {
@@ -252,7 +275,7 @@ where
     }
 
     fn map_internal(self) -> DbResult<T> {
-        self.map_err(|e| e.map_internal_error())
+        self.map_err(ErrorMapper::map_internal_error)
     }
 
     fn map_internal_ctx(self, error_ctx: impl Display) -> DbResult<T> {

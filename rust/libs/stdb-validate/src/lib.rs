@@ -1,8 +1,12 @@
+//! Input validation that returns `DbError` with the field name in the message.
+
 use spacetimedb::{AuthCtx, ProcedureContext, ReducerContext, Uuid};
 use std::fmt::Display;
 use stdb_error::{DbError, DbResult, ErrorMapper, ResultExt};
 use thiserror::Error;
 
+/// Checks the byte length of a string between `min_length` and `max_length`.
+/// An empty value fails as required when `min_length` is above zero.
 pub fn validate_str(name: impl Display, value: &str, min_length: u64, max_length: u64) -> DbResult<()> {
     let len = value.len() as u64;
     if min_length > 0 && value.is_empty() {
@@ -16,6 +20,7 @@ pub fn validate_str(name: impl Display, value: &str, min_length: u64, max_length
     }
 }
 
+/// Rejects the nil and max uuids.
 pub fn validate_uuid(name: impl Display, uuid: &Uuid) -> DbResult<()> {
     if *uuid == Uuid::NIL || *uuid == Uuid::MAX {
         return Err(ValidationError::invalid_uuid(name));
@@ -26,6 +31,7 @@ pub fn validate_uuid(name: impl Display, uuid: &Uuid) -> DbResult<()> {
 
 macro_rules! impl_validate_numeric {
     ($display:tt, $type:ty) => {
+        /// Checks that the value is between `min_value` and `max_value`, inclusive.
         pub fn $display(name: impl Display, value: $type, min_value: $type, max_value: $type) -> DbResult<()> {
             if value < min_value {
                 Err(ValidationError::field_too_small(name, min_value))
@@ -52,7 +58,9 @@ impl_validate_numeric!(validate_i64, i64);
 impl_validate_numeric!(validate_i128, i128);
 impl_validate_numeric!(validate_isize, isize);
 
+/// Access checks for reducer and procedure contexts.
 pub trait ValidateExt {
+    /// Fails with a forbidden error unless the caller is the module itself.
     fn require_internal_access(&self) -> DbResult<()>;
 }
 
@@ -80,44 +88,56 @@ impl ValidateExt for ProcedureContext {
     }
 }
 
+/// Input validation failures. Each one reaches the client as a validation `DbError`.
 #[derive(Debug, Error)]
 pub enum ValidationError {
+    /// The field is empty.
     #[error("Field '{0}' is required")]
     RequiredField(String),
 
+    /// The field is below its minimum.
     #[error("Field '{0}' must be at least {1}")]
     FieldTooSmall(String, String),
 
+    /// The field is above its maximum.
     #[error("Field '{0}' must be at most {1}")]
     FieldTooLarge(String, String),
 
+    /// The field is not a usable uuid.
     #[error("Field '{0}' must be a valid UUID")]
     InvalidUuid(String),
 
+    /// The field value is already taken.
     #[error("Field '{0}' must be unique")]
     FieldDuplicated(String),
 
+    /// The field breaks a rule with no variant of its own.
     #[error("Field '{0}' {1}")]
     FieldInvalid(String, String),
 }
 
 impl ValidationError {
+    /// Builds the error for a missing field.
     pub fn required_field(name: impl Display) -> DbError {
         ValidationError::RequiredField(name.to_string()).map_validation_error()
     }
 
+    /// Builds the error for a field below its minimum.
     pub fn field_too_small(name: impl Display, min_length: impl Display) -> DbError {
         ValidationError::FieldTooSmall(name.to_string(), min_length.to_string()).map_validation_error()
     }
 
+    /// Builds the error for a field above its maximum.
     pub fn field_too_large(name: impl Display, max_length: impl Display) -> DbError {
         ValidationError::FieldTooLarge(name.to_string(), max_length.to_string()).map_validation_error()
     }
 
+    /// Builds the error for an unusable uuid.
     pub fn invalid_uuid(name: impl Display) -> DbError {
         ValidationError::InvalidUuid(name.to_string()).map_validation_error()
     }
 
+    /// Builds the error for a duplicated field value.
     pub fn field_duplicated(name: impl Display) -> DbError {
         ValidationError::FieldDuplicated(name.to_string()).map_validation_error()
     }

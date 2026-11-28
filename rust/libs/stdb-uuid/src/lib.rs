@@ -1,3 +1,5 @@
+//! Uuid v4 and v7 generation for reducers.
+
 use spacetimedb::ReducerContext;
 pub use spacetimedb::Uuid;
 use std::fmt::Display;
@@ -15,11 +17,19 @@ pub trait UuidExt {
     fn try_uuid_v7(&self) -> DbResult<Uuid>;
 
     /// Random uuid v4. Panics if the generator fails.
+    #[expect(
+        clippy::panic,
+        reason = "a failed uuid generator is unrecoverable and a panic rolls back the reducer"
+    )]
     fn uuid_v4(&self) -> Uuid {
         self.try_uuid_v4().unwrap_or_else(|err| panic!("{err}"))
     }
 
     /// Sortable, timestamp based uuid v7. Panics if the generator fails.
+    #[expect(
+        clippy::panic,
+        reason = "a failed uuid generator is unrecoverable and a panic rolls back the reducer"
+    )]
     fn uuid_v7(&self) -> Uuid {
         self.try_uuid_v7().unwrap_or_else(|err| panic!("{err}"))
     }
@@ -28,6 +38,10 @@ pub trait UuidExt {
     fn try_new_uuid_v7_for(&self, entity: &str) -> DbResult<Uuid>;
 
     /// Sortable uuid v7 for an entity's primary key. Panics, naming the entity, if the generator fails.
+    #[expect(
+        clippy::panic,
+        reason = "a failed uuid generator is unrecoverable and a panic rolls back the reducer"
+    )]
     fn new_uuid_v7_for(&self, entity: &str) -> Uuid {
         match self.try_new_uuid_v7_for(entity) {
             Ok(id) => id,

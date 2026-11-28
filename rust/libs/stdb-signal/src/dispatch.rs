@@ -42,12 +42,14 @@ impl Dispatch<'_> {
 }
 
 #[cfg(target_arch = "wasm32")]
+#[expect(unsafe_code, reason = "links to the symbol that dispatcher! defines in the app crate")]
 unsafe extern "Rust" {
     // Defined by `dispatcher!` in the app crate. The `_v1` suffix changes when this signature does.
     fn __stdb_signal_dispatch_v1(ctx: &ReducerContext, dispatch: &Dispatch<'_>) -> DbResult<()>;
 }
 
 #[cfg(target_arch = "wasm32")]
+#[expect(unsafe_code, reason = "calls the symbol that dispatcher! defines in the app crate")]
 pub(crate) fn route(ctx: &ReducerContext, dispatch: &Dispatch<'_>) -> DbResult<()> {
     // SAFETY: `dispatcher!` defines the symbol with this exact signature, using the types re-exported from
     // this crate, so both sides always agree. A missing definition fails at link time.
