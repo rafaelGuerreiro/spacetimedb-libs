@@ -3,7 +3,6 @@ use std::fmt::Display;
 use stdb_error::{DbError, DbResult, ErrorMapper};
 use thiserror::Error;
 
-#[must_use]
 pub fn validate_str(name: impl Display, value: &str, min_length: u64, max_length: u64) -> DbResult<()> {
     let len = value.len() as u64;
     if min_length > 0 && value.is_empty() {
@@ -17,9 +16,7 @@ pub fn validate_str(name: impl Display, value: &str, min_length: u64, max_length
     }
 }
 
-#[must_use]
 pub fn validate_uuid(name: impl Display, uuid: &Uuid) -> DbResult<()> {
-    // NIL and MAX are sentinels, never ids issued by the server.
     if *uuid == Uuid::NIL || *uuid == Uuid::MAX {
         return Err(ValidationError::invalid_uuid(name));
     }
@@ -29,7 +26,6 @@ pub fn validate_uuid(name: impl Display, uuid: &Uuid) -> DbResult<()> {
 
 macro_rules! impl_validate_numeric {
     ($display:tt, $type:ty) => {
-        #[must_use]
         pub fn $display(name: impl Display, value: $type, min_value: $type, max_value: $type) -> DbResult<()> {
             if value < min_value {
                 Err(ValidationError::field_too_small(name, min_value))
@@ -57,7 +53,6 @@ impl_validate_numeric!(validate_i128, i128);
 impl_validate_numeric!(validate_isize, isize);
 
 pub trait ValidateExt {
-    #[must_use]
     fn require_private_access(&self) -> DbResult<()>;
 }
 
