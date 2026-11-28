@@ -21,6 +21,7 @@ stdb-dice = { path = "libs/stdb-dice", version = "0.2.0" }
 stdb-duration = { path = "libs/stdb-duration", version = "0.2.0" }
 stdb-validate = { path = "libs/stdb-validate", version = "0.2.0" }
 stdb-signal = { path = "libs/stdb-signal", version = "0.2.0" }
+stdb-services = { path = "libs/stdb-services", version = "0.2.0" }
 
 spacetimedb = { version = "^2.14", features = ["unstable"] }
 log = "^0.4"

@@ -698,6 +698,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "stdb-services"
+version = "0.2.0"
+dependencies = [
+ "spacetimedb",
+]
+
+[[package]]
 name = "stdb-signal"
 version = "0.2.0"
 dependencies = [
