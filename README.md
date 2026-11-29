@@ -55,12 +55,30 @@ All crates share one version and are released together. While the version is `0.
 depend on a matching minor (`"0.3"`) across crates. `stdb-inventory` and `stdb-match` have no real code yet and are
 excluded from the 0.3.0 release (`publish = false`).
 
-Publish order, so that each crate finds its dependencies on crates.io:
+The release workflow publishes the crates in dependency order (`cargo publish --workspace` handles the ordering).
 
-1. `stdb-error`
-2. `stdb-validate`, `stdb-uuid`, `stdb-dice`, `stdb-duration`, `stdb-services-macros`
-3. `stdb-services`, `stdb-signal`
-4. `stdb-decision`
+## Releasing
+
+Owner setup, once, in this order:
+
+1. Create the `release` environment in the repository settings. Make the owner a required reviewer and restrict
+   deployment branches and tags to `v*.*.*` tags. Do this first: GitHub creates a referenced environment without any
+   protection if it does not exist.
+2. For each crate on crates.io, add a trusted publisher: this repository, workflow `release.yml`, environment
+   `release`.
+3. A crate that is not on crates.io yet needs one manual publish first, then its trusted publisher, before the tag.
+
+To release:
+
+1. Bump the workspace version in `rust/Cargo.toml` (`[workspace.package]` and the `version` of each path dependency in
+   `[workspace.dependencies]`) and merge it to `master`.
+2. Tag the merge commit `vX.Y.Z`, matching that version, and push the tag. Tags must have the `v` prefix.
+3. The `Release` workflow checks the tag against the version, runs the CI gate, then publishes the crates to crates.io
+   after a reviewer approves the `release` environment. Crates already published at that version are skipped, so a
+   failed run can be re-run.
+
+To rehearse without publishing, run the `Release` workflow manually from the Actions tab with `dry-run` on (the
+default). It runs `cargo publish --workspace --dry-run` in a job with no publishing permissions.
 
 ## Development
 
