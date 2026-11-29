@@ -76,6 +76,9 @@ jobs:
         run: cargo check --workspace --target wasm32-unknown-unknown
       - name: Check (all features)
         run: cargo check --workspace --all-features --target wasm32-unknown-unknown
+      # Workspace feature unification turns on stdb-decision's `queue` feature through the examples.
+      - name: Check stdb-decision without the queue feature
+        run: cargo check -p stdb-decision --no-default-features --target wasm32-unknown-unknown
 
   package:
     runs-on: ubuntu-latest
