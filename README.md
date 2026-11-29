@@ -62,6 +62,18 @@ Publish order, so that each crate finds its dependencies on crates.io:
 3. `stdb-signal`
 4. `stdb-decision`
 
+## Releasing
+
+1. Bump the workspace version in `rust/Cargo.toml` (`[workspace.package]` and the `version` of each path dependency in
+   `[workspace.dependencies]`) and merge it to `master`.
+2. Tag the merge commit `vX.Y.Z`, matching that version, and push the tag.
+3. The `Release` workflow checks the tag against the version, runs the CI gate, then publishes the crates to crates.io
+   in dependency order after a reviewer approves the `release` environment. Crates already published at that version
+   are skipped, so a failed run can be re-run.
+
+To rehearse without publishing, run the `Release` workflow manually from the Actions tab with `dry-run` on (the
+default). It runs `cargo publish --workspace --dry-run`.
+
 ## Development
 
 This project uses Rust with Cargo workspaces. To build all libraries:

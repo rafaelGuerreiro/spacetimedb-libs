@@ -1,0 +1,114 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        description: Run `cargo publish --dry-run` instead of publishing
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+defaults:
+  run:
+    working-directory: rust
+
+jobs:
+  verify-version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the tag matches the workspace version
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry-run }}
+        run: |
+          if [ "$REF_TYPE" != "tag" ]; then
+            if [ "$DRY_RUN" = "true" ]; then
+              echo "Dry run on branch $REF_NAME: no tag to verify."
+              exit 0
+            fi
+            echo "::error::Publishing needs a version tag, but this run is on $REF_TYPE '$REF_NAME'."
+            exit 1
+          fi
+          tag_version="${REF_NAME#v}"
+          versions="$(cargo metadata --no-deps --format-version 1 \
+            | jq -r '.packages[] | select(.publish == null) | .version' | sort -u)"
+          if [ "$versions" != "$tag_version" ]; then
+            echo "::error::Tag '$REF_NAME' expects version $tag_version, but the publishable crates are at: $(echo $versions)"
+            exit 1
+          fi
+          echo "Tag $REF_NAME matches workspace version $tag_version."
+
+  ci:
+    needs: verify-version
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
+  publish:
+    needs: [verify-version, ci]
+    runs-on: ubuntu-latest
+    environment: release
+    concurrency:
+      group: release-publish
+      cancel-in-progress: false
+    permissions:
+      id-token: write
+      contents: read
+    env:
+      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry-run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install toolchain
+        run: rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust
+      - name: Dry run
+        if: env.DRY_RUN == 'true'
+        run: cargo publish --workspace --dry-run
+      - name: Authenticate with crates.io
+        if: env.DRY_RUN != 'true'
+        id: auth
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+      - name: Publish
+        if: env.DRY_RUN != 'true'
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: |
+          # Re-runs must be safe: leave out versions crates.io already has.
+          excludes=()
+          while read -r name version; do
+            status="$(curl -s -o /dev/null -w '%{http_code}' -A 'release-workflow' \
+              "https://crates.io/api/v1/crates/$name/$version")"
+            case "$status" in
+              200) echo "$name $version is already published, skipping."; excludes+=(--exclude "$name") ;;
+              404) ;;
+              *) echo "::error::Could not check whether $name $version exists on crates.io (HTTP $status)."; exit 1 ;;
+            esac
+          done < <(cargo metadata --no-deps --format-version 1 \
+            | jq -r '.packages[] | select(.publish == null) | "\(.name) \(.version)"')
+
+          set -o pipefail
+          if ! cargo publish --workspace "${excludes[@]}" 2>&1 | tee publish.log; then
+            if grep -qiE '429|too many requests|rate limit' publish.log; then
+              echo "::error::crates.io rate-limited this publish (limits on new crates are the usual cause). Wait for the limit to reset, then re-run this job: crates already published are skipped."
+            else
+              echo "::error::cargo publish failed. Crates published before the failure stay published; re-running skips them."
+            fi
+            exit 1
+          fi

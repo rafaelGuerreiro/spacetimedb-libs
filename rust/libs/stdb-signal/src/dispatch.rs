@@ -77,7 +77,8 @@ pub(crate) fn route(ctx: &ReducerContext, dispatch: &Dispatch<'_>) -> DbResult<(
     route(ctx, dispatch)
 }
 
-#[cfg(test)]
+// The tests drive handlers through the native route, which doesn't exist on wasm.
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
     use spacetimedb::{Identity, ScheduleAt, SpacetimeType, Timestamp};
