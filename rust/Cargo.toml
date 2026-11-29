@@ -19,7 +19,7 @@ stdb-dice = { path = "libs/stdb-dice", version = "0.3.0" }
 stdb-duration = { path = "libs/stdb-duration", version = "0.3.0" }
 stdb-validate = { path = "libs/stdb-validate", version = "0.3.0" }
 stdb-signal = { path = "libs/stdb-signal", version = "0.3.0" }
-stdb-services-macros = { path = "libs/stdb-services-macros", version = "0.3.0" }
+stdb-macros = { path = "libs/stdb-macros", version = "0.3.0" }
 stdb-services = { path = "libs/stdb-services", version = "0.3.0" }
 stdb-decision = { path = "libs/stdb-decision", version = "0.3.0" }
 

@@ -3,7 +3,7 @@
 #[doc(hidden)]
 pub use spacetimedb;
 #[doc(hidden)]
-pub use stdb_services_macros::impl_services_expand;
+pub use stdb_macros::impl_services_expand;
 
 /// Declares the services struct `$services`, the accessor `$link_fn` that builds it from a reducer context, and the
 /// extension trait that carries the accessor. The trait is named `$services` followed by `Ext`.
