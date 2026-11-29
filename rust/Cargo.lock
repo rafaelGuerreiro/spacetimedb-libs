@@ -737,6 +737,16 @@ name = "stdb-services"
 version = "0.3.0"
 dependencies = [
  "spacetimedb",
+ "stdb-services-macros",
+]
+
+[[package]]
+name = "stdb-services-macros"
+version = "0.3.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]

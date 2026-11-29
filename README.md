@@ -13,7 +13,7 @@ Contains Rust libraries that provide common backend functionalities for Spacetim
 - **`stdb-dice`**: Dice rolls on the reducer RNG
 - **`stdb-duration`**: `Duration` and `Timestamp` helpers
 - **`stdb-signal`**: In-module signal bus: sync handlers in the same transaction, deferred handlers in their own
-- **`stdb-services`**: The `impl_services!` macro for per-domain service structs over `ReducerContext`
+- **`stdb-services`**: The `impl_services!` macro for per-domain service structs over `ReducerContext` (its proc-macro backend, `stdb-services-macros`, is re-exported)
 - **`stdb-decision`**: Jev and OpenAI Decisions API client: call it from a procedure, or queue requests from a reducer
 
 Each crate is independent. Add only the ones your module needs.
