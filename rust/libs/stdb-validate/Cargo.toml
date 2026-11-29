@@ -16,6 +16,10 @@ categories = ["development-tools", "rust-patterns"]
 stdb-error.workspace = true
 spacetimedb.workspace = true
 thiserror.workspace = true
+regex = { workspace = true, optional = true }
+
+[features]
+regex = ["dep:regex"]
 
 [lints]
 workspace = true

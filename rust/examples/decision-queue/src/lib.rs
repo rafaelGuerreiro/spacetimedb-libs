@@ -22,9 +22,9 @@ use stdb_decision::{
 };
 use stdb_error::{DbError, DbResult, ResultExt};
 use stdb_signal::Dispatch;
-use stdb_validate::validate_str;
+use stdb_validate::validate;
 
-const MAX_TEXT_LEN: u64 = 10_000;
+const MAX_TEXT_LEN: usize = 10_000;
 // A lost connection, a timeout or a rate limit is tried again. A rejected key is final on the first try.
 const TRIAGE_RETRY: DecisionRetryV1 = DecisionRetryV1 {
     max_attempts: 3,
@@ -94,7 +94,12 @@ pub fn set_decision_token(ctx: &ReducerContext, provider: DecisionProviderV1, ap
 // Every caller spends the module's API budget. Add a rate limit before you publish this.
 #[reducer(name = "open_ticket")]
 pub fn open_ticket(ctx: &ReducerContext, provider: DecisionProviderV1, text: String) -> DbResult<()> {
-    validate_str("text", &text, 1, MAX_TEXT_LEN)?;
+    validate()
+        .string()
+        .name("text")
+        .range(1..=MAX_TEXT_LEN)
+        .max_bytes(MAX_TEXT_LEN)
+        .validate(&text)?;
 
     let ticket = ctx
         .db

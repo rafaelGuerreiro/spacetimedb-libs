@@ -19,9 +19,9 @@ use stdb_decision::{
     DecisionRequestV1, DecisionResponseV1, DecisionTokenExt,
 };
 use stdb_error::{DbError, DbResult};
-use stdb_validate::validate_str;
+use stdb_validate::validate;
 
-const MAX_TEXT_LEN: u64 = 10_000;
+const MAX_TEXT_LEN: usize = 10_000;
 
 /// Whoever publishes the module can register API keys.
 #[table(accessor = admin_v1, name = "admin_v1", private)]
@@ -58,7 +58,13 @@ pub struct TriageV1 {
 // Every caller spends the module's API budget. Add authentication and a rate limit before you publish this.
 #[procedure(name = "triage")]
 pub fn triage(ctx: &mut ProcedureContext, provider: DecisionProviderV1, text: String) -> Result<TriageV1, String> {
-    validate_str("text", &text, 1, MAX_TEXT_LEN).map_err(|err| err.to_string())?;
+    validate()
+        .string()
+        .name("text")
+        .range(1..=MAX_TEXT_LEN)
+        .max_bytes(MAX_TEXT_LEN)
+        .validate(&text)
+        .map_err(|err| err.to_string())?;
 
     let response = ctx.decide(&triage_request(provider, text)).map_err(|err| err.to_string())?;
     triage_from(&response)
