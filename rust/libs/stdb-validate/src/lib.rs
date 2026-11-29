@@ -360,7 +360,7 @@ mod tests {
         let rule = validate().list(|v| v.string().trim().max(2)).name("tags");
 
         assert_eq!(
-            message(rule.validate(&["ab", "  abc "])),
+            message(rule.validate(&["ab", "  ab "])),
             "E418: Field 'tags[1]' must be at most 2"
         );
     }
