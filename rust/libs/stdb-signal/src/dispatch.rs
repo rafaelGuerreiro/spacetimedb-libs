@@ -77,7 +77,7 @@ pub(crate) fn route(ctx: &ReducerContext, dispatch: &Dispatch<'_>) -> DbResult<(
     route(ctx, dispatch)
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
     use spacetimedb::{Identity, ScheduleAt, SpacetimeType, Timestamp};
