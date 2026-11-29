@@ -28,6 +28,17 @@ pub use stdb_services_macros::impl_services_expand;
 /// ```compile_fail
 /// stdb_services::impl_services!(BillingServices);
 /// ```
+///
+/// Names forwarded by an outer macro as `$crate` are rejected with a diagnostic on the offending token:
+///
+/// ```compile_fail
+/// macro_rules! forward {
+///     () => {
+///         stdb_services::impl_services!($crate, billing);
+///     };
+/// }
+/// forward!();
+/// ```
 #[macro_export]
 macro_rules! impl_services {
     ($services:ident, $link_fn:ident $(,)?) => {
