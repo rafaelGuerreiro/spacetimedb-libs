@@ -104,24 +104,24 @@ impl<'a> StringRule<'a> {
     /// Checks the text and returns it, trimmed if the rule trims.
     #[must_use = "a validation result must be checked"]
     pub fn validate<'v>(&self, value: &'v str) -> DbResult<&'v str> {
-        self.check(self.name, value)
+        self.check(self.name, value, self.trim)
     }
 
-    fn check<'v>(&self, name: Name<'_>, value: &'v str) -> DbResult<&'v str> {
-        let value = if self.trim { value.trim() } else { value };
+    fn check<'v>(&self, name: Name<'_>, value: &'v str, trim: bool) -> DbResult<&'v str> {
+        let value = if trim { value.trim() } else { value };
         if self.min > 0 && value.is_empty() {
             return Err(name.required(KIND));
         }
 
         let length = value.chars().count();
         if length < self.min {
-            return Err(name.too_small(KIND, self.min));
+            return Err(name.too_small(KIND, self.min, "characters"));
         }
         if length > self.max {
-            return Err(name.too_large(KIND, self.max));
+            return Err(name.too_large(KIND, self.max, "characters"));
         }
         if value.len() > self.max_bytes {
-            return Err(name.too_large(KIND, format_args!("{} bytes", self.max_bytes)));
+            return Err(name.too_large(KIND, format_args!("{} bytes", self.max_bytes), ""));
         }
         if self.no_control && value.chars().any(char::is_control) {
             return Err(name.control_characters());
@@ -146,6 +146,6 @@ impl ItemRule for StringRule<'_> {
     type Elem = str;
 
     fn check_item(&self, name: Name<'_>, item: &str) -> DbResult<()> {
-        self.check(name, item).map(|_| ())
+        self.check(name, item, false).map(|_| ())
     }
 }

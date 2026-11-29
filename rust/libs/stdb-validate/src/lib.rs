@@ -17,7 +17,20 @@
 //! assert_eq!(error.to_string(), "E418: Field 'level' must be at most 100");
 //!
 //! let unnamed = validate().string().max(3).validate("abcd").unwrap_err();
-//! assert_eq!(unnamed.to_string(), "E418: string must be at most 3");
+//! assert_eq!(unnamed.to_string(), "E418: string must be at most 3 characters");
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! `.name()` is optional and a rule with no bounds checks nothing. A bound set again replaces the earlier one:
+//!
+//! ```
+//! use stdb_validate::validate;
+//!
+//! # fn main() -> stdb_error::DbResult<()> {
+//! assert_eq!(validate().string().validate("any text")?, "any text");
+//! assert_eq!(validate().number().min(5_u8).min(2).max(9).validate(3)?, 3);
+//! assert!(validate().string().range(1..=2).max(5).validate("abcde").is_ok());
 //! # Ok(())
 //! # }
 //! ```
@@ -42,6 +55,11 @@
 //! ```compile_fail
 //! # use stdb_validate::validate;
 //! validate().uuid().max_bytes(8);
+//! ```
+//!
+//! ```compile_fail
+//! # use stdb_validate::validate;
+//! validate().uuid().min(1);
 //! ```
 
 mod error;
@@ -284,9 +302,13 @@ mod tests {
     fn unnamed_rules_call_the_value_by_its_kind() {
         assert_eq!(
             message(validate().string().max(3).validate("abcd")),
-            "E418: string must be at most 3"
+            "E418: string must be at most 3 characters"
         );
         assert_eq!(message(validate().string().min(1).validate("")), "E418: string is required");
+        assert_eq!(
+            message(validate().string().min(2).validate("a")),
+            "E418: string must be at least 2 characters"
+        );
         assert_eq!(
             message(validate().number().min(2_u8).validate(1)),
             "E418: number must be at least 2"
@@ -330,6 +352,30 @@ mod tests {
         assert_eq!(
             message(rule.validate(&["a", "b", "c"])),
             "E418: Field 'tags' must have at most 2 items"
+        );
+    }
+
+    #[test]
+    fn list_does_not_trim_items_so_a_padded_item_over_max_fails() {
+        let rule = validate().list(|v| v.string().trim().max(2)).name("tags");
+
+        assert_eq!(
+            message(rule.validate(&["ab", "  abc "])),
+            "E418: Field 'tags[1]' must be at most 2"
+        );
+    }
+
+    #[test]
+    fn unnamed_list_errors_keep_the_item_index() {
+        let rule = validate().list(|v| v.string().max(1));
+
+        assert_eq!(
+            message(rule.validate(&["a", "bb"])),
+            "E418: item[1] must be at most 1 characters"
+        );
+        assert_eq!(
+            message(validate().list(Validator::string).unique().validate(&["a", "a"])),
+            "E418: item[1] must be unique"
         );
     }
 

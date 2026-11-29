@@ -87,10 +87,10 @@ impl<'a, T: Integer> NumberRule<'a, T> {
 
     fn check(&self, name: Name<'_>, value: T) -> DbResult<T> {
         if value < self.min {
-            return Err(name.too_small(KIND, self.min));
+            return Err(name.too_small(KIND, self.min, ""));
         }
         if value > self.max {
-            return Err(name.too_large(KIND, self.max));
+            return Err(name.too_large(KIND, self.max, ""));
         }
         Ok(value)
     }

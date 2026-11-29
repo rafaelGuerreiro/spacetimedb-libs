@@ -103,8 +103,8 @@ pub enum Name<'a> {
     Unnamed,
     /// The name set with `.name()`.
     Field(&'a str),
-    /// An item of a named list, shown as `name[index]`.
-    Item(&'a str, usize),
+    /// An item of a list, shown as `name[index]`, or as `item[index]` when the list has no name.
+    Item(Option<&'a str>, usize),
 }
 
 impl Name<'_> {
@@ -112,7 +112,8 @@ impl Name<'_> {
         match self {
             Name::Unnamed => kind.to_string(),
             Name::Field(name) => field(name),
-            Name::Item(name, index) => field(format_args!("{name}[{index}]")),
+            Name::Item(Some(name), index) => field(format_args!("{name}[{index}]")),
+            Name::Item(None, index) => format!("item[{index}]"),
         }
     }
 
@@ -120,12 +121,20 @@ impl Name<'_> {
         ValidationError::RequiredField(self.subject(kind)).map_validation_error()
     }
 
-    pub(crate) fn too_small(self, kind: &str, min: impl Display) -> DbError {
-        ValidationError::FieldTooSmall(self.subject(kind), min.to_string()).map_validation_error()
+    pub(crate) fn too_small(self, kind: &str, min: impl Display, unit: &str) -> DbError {
+        ValidationError::FieldTooSmall(self.subject(kind), self.limit(min, unit)).map_validation_error()
     }
 
-    pub(crate) fn too_large(self, kind: &str, max: impl Display) -> DbError {
-        ValidationError::FieldTooLarge(self.subject(kind), max.to_string()).map_validation_error()
+    pub(crate) fn too_large(self, kind: &str, max: impl Display, unit: &str) -> DbError {
+        ValidationError::FieldTooLarge(self.subject(kind), self.limit(max, unit)).map_validation_error()
+    }
+
+    fn limit(self, limit: impl Display, unit: &str) -> String {
+        match self {
+            Name::Field(_) | Name::Item(Some(_), _) => limit.to_string(),
+            Name::Unnamed | Name::Item(None, _) if unit.is_empty() => limit.to_string(),
+            Name::Unnamed | Name::Item(None, _) => format!("{limit} {unit}"),
+        }
     }
 
     pub(crate) fn invalid_uuid(self) -> DbError {
@@ -151,11 +160,11 @@ impl Name<'_> {
 
     #[cfg(feature = "regex")]
     pub(crate) fn invalid_pattern(self) -> DbError {
-        match self {
-            Name::Unnamed => DbError::internal("invalid validation pattern"),
-            Name::Field(name) | Name::Item(name, _) => {
-                DbError::internal(format!("invalid validation pattern for field '{name}'"))
-            },
-        }
+        DbError::internal(match self {
+            Name::Unnamed => "invalid validation pattern for string".to_string(),
+            Name::Field(name) => format!("invalid validation pattern for field '{name}'"),
+            Name::Item(Some(name), index) => format!("invalid validation pattern for field '{name}[{index}]'"),
+            Name::Item(None, index) => format!("invalid validation pattern for item[{index}]"),
+        })
     }
 }

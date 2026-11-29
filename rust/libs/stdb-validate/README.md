@@ -26,7 +26,7 @@ fn check(ctx: &spacetimedb::ReducerContext, raw: &str, level: u32, bio: Option<&
 - `string()`: length counts characters. Rules: `min`, `max`, `range`, `max_bytes`, `trim`, `no_control`, `regex`.
 - `number::<T>()`: any integer type, usually inferred. Rules: `min`, `max`, `range`.
 - `uuid()`: rejects `Uuid::NIL` and `Uuid::MAX`.
-- `list(|v| item_rule)`: rules: `max_items`, `unique`. Items are named `name[index]` in errors.
+- `list(|v| item_rule)`: rules: `max_items`, `unique`. Items are named `name[index]` in errors, or `item[index]` when the list has no name. `trim` does not apply to list items; trim them before validating.
 - `.optional()` on any rule: `None` passes, `Some` is checked.
 
 Every rule is optional. `.name("x")` sets the name used in errors; without it the message calls the value by its kind.
@@ -42,12 +42,12 @@ Rules that belong to one kind exist only on that kind: `regex`, `trim`, `no_cont
 | --- | --- | --- |
 | Empty with `min > 0` | `Field 'x' is required` | `string is required` |
 | Below minimum | `Field 'x' must be at least N` | `number must be at least N` |
-| Above maximum | `Field 'x' must be at most N` | `string must be at most N` |
+| Above maximum | `Field 'x' must be at most N` | `string must be at most N characters` |
 | Bad uuid | `Field 'x' must be a valid UUID` | `uuid must be a valid UUID` |
 | Control characters | `Field 'x' cannot contain control characters` | `string cannot contain control characters` |
 | Pattern mismatch | `Field 'x' has an invalid format` | `string has an invalid format` |
 | Too many items | `Field 'x' must have at most N items` | `list must have at most N items` |
-| Duplicate item | `Field 'x[i]' must be unique` | `list item must be unique` |
+| Duplicate item | `Field 'x[i]' must be unique` | `item[i] must be unique` |
 
 The invalid-format message never shows the pattern or the value. The error strings are built only when a check fails.
 

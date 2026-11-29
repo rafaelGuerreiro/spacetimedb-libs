@@ -83,6 +83,15 @@ mod tests {
             .to_string();
 
         assert_eq!(message, "E500: invalid validation pattern for field 'handle'");
+        assert_eq!(
+            validate().string().regex(&BROKEN).validate("a").unwrap_err().to_string(),
+            "E500: invalid validation pattern for string"
+        );
+        let list = validate().list(|v| v.string().regex(&BROKEN));
+        assert_eq!(
+            list.validate(&["a"]).unwrap_err().to_string(),
+            "E500: invalid validation pattern for item[0]"
+        );
         assert!(
             BROKEN
                 .check()

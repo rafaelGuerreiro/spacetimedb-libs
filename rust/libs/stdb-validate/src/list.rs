@@ -8,7 +8,7 @@ use stdb_error::DbResult;
 
 /// Rule for slices. Every item must pass the item rule. Build it with `validate().list(|v| v.string())`.
 ///
-/// Items are checked as given. A `trim` on the item rule changes what is checked, not what the slice holds.
+/// Items are checked as given. `trim` does not apply to list items; trim them before validating.
 #[derive(Debug, Clone, Copy)]
 pub struct ListRule<'a, I> {
     name: Name<'a>,
@@ -73,8 +73,8 @@ impl<'a, I: ItemRule> ListRule<'a, I> {
 
     fn item_name(&self, index: usize) -> Name<'a> {
         match self.name {
-            Name::Field(name) | Name::Item(name, _) => Name::Item(name, index),
-            Name::Unnamed => Name::Unnamed,
+            Name::Field(name) => Name::Item(Some(name), index),
+            _ => Name::Item(None, index),
         }
     }
 }
