@@ -2,32 +2,52 @@
 
 #[doc(hidden)]
 pub use spacetimedb;
+#[doc(hidden)]
+pub use stdb_services_macros::impl_services_expand;
 
-/// Declares the extension trait `$link_trait` whose `$link_fn` builds `$services` from a reducer context.
+/// Declares the services struct `$services`, the accessor `$link_fn` that builds it from a reducer context, and the
+/// extension trait that carries the accessor. The trait is named `$services` followed by `Ext`.
+///
+/// ```
+/// stdb_services::impl_services!(BillingServices, billing);
+///
+/// impl BillingServices<'_> {
+///     pub fn module_name(&self) -> &'static str {
+///         "billing"
+///     }
+/// }
+///
+/// fn link(ctx: &spacetimedb::ReducerContext) -> &'static str {
+///     use BillingServicesExt as _;
+///     ctx.billing().module_name()
+/// }
+/// ```
+///
+/// A call without exactly the two identifiers is a compile error:
+///
+/// ```compile_fail
+/// stdb_services::impl_services!(BillingServices);
+/// ```
+///
+/// Names forwarded by an outer macro as `$crate` are rejected with a diagnostic on the offending token:
+///
+/// ```compile_fail
+/// macro_rules! forward {
+///     () => {
+///         stdb_services::impl_services!($crate, billing);
+///     };
+/// }
+/// forward!();
+/// ```
 #[macro_export]
 macro_rules! impl_services {
-    ($services:ident, $link_trait:ident, $link_fn:ident) => {
-        pub trait $link_trait {
-            fn $link_fn(&self) -> $services<'_>;
-        }
-
-        impl $link_trait for $crate::spacetimedb::ReducerContext {
-            fn $link_fn(&self) -> $services<'_> {
-                $services { ctx: self }
-            }
-        }
-
-        pub struct $services<'a> {
-            ctx: &'a $crate::spacetimedb::ReducerContext,
-        }
-
-        impl ::std::ops::Deref for $services<'_> {
-            type Target = $crate::spacetimedb::ReducerContext;
-
-            fn deref(&self) -> &Self::Target {
-                self.ctx
-            }
-        }
+    ($services:ident, $link_fn:ident $(,)?) => {
+        $crate::impl_services_expand!($crate, $services, $link_fn);
+    };
+    ($($args:tt)*) => {
+        ::core::compile_error!(
+            "impl_services! takes a services name and an accessor name, e.g. impl_services!(BillingServices, billing)"
+        );
     };
 }
 
@@ -36,7 +56,7 @@ mod tests {
     use spacetimedb::{Identity, ReducerContext, Timestamp};
 
     mod billing {
-        crate::impl_services!(BillingServices, BillingServicesExt, billing);
+        crate::impl_services!(BillingServices, billing);
 
         impl BillingServices<'_> {
             pub fn module_identity(&self) -> spacetimedb::Identity {
@@ -50,7 +70,7 @@ mod tests {
     }
 
     mod empty {
-        crate::impl_services!(Services, ServicesExt, services);
+        crate::impl_services!(Services, services);
     }
 
     use billing::BillingServicesExt;
