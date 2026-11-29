@@ -24,9 +24,9 @@ Runnable example modules live in [`/rust/examples`](rust/examples/README.md).
 
 ```toml
 [dependencies]
-stdb-error = "0.2.0"
-stdb-uuid = "0.2.0"
-stdb-validate = "0.2.0"
+stdb-error = "0.3.0"
+stdb-uuid = "0.3.0"
+stdb-validate = "0.3.0"
 ```
 
 ```rust
@@ -42,6 +42,25 @@ fn create(ctx: &ReducerContext, display_name: String) -> DbResult<()> {
     Ok(())
 }
 ```
+
+## Publishing
+
+Add the crates you need from crates.io:
+
+```bash
+cargo add stdb-error stdb-uuid stdb-validate
+```
+
+All crates share one version and are released together. While the version is `0.x`, a minor bump may break the API, so
+depend on a matching minor (`"0.3"`) across crates. `stdb-inventory` and `stdb-match` have no real code yet and are
+excluded from the 0.3.0 release (`publish = false`).
+
+Publish order, so that each crate finds its dependencies on crates.io:
+
+1. `stdb-error`
+2. `stdb-validate`, `stdb-uuid`, `stdb-dice`, `stdb-duration`, `stdb-services`
+3. `stdb-signal`
+4. `stdb-decision`
 
 ## Development
 

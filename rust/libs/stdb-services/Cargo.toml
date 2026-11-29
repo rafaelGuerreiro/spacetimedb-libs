@@ -2,7 +2,6 @@
 name = "stdb-services"
 description = "The impl_services! macro: per-domain service structs over a SpacetimeDB ReducerContext."
 readme = "README.md"
-documentation = "https://github.com/rafaelGuerreiro/spacetimedb-libs/tree/main/rust/libs/stdb-services"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,8 +9,8 @@ homepage.workspace = true
 repository.workspace = true
 authors.workspace = true
 license.workspace = true
-keywords.workspace = true
-categories.workspace = true
+keywords = ["spacetimedb", "macro", "services", "reducer"]
+categories = ["development-tools", "rust-patterns"]
 
 [dependencies]
 spacetimedb.workspace = true
