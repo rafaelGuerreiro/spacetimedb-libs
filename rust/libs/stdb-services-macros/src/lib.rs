@@ -17,7 +17,6 @@ struct Input {
 
 impl Parse for Input {
     fn parse(input: ParseStream) -> Result<Self> {
-        // `$crate` is not a valid `syn` path, so it is carried through as a raw token.
         let krate: TokenTree = input.parse()?;
         input.parse::<Token![,]>()?;
         let services: Ident = input.parse()?;
