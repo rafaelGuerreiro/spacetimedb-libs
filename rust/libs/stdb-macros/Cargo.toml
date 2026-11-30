@@ -1,6 +1,6 @@
 [package]
-name = "stdb-services-macros"
-description = "Proc-macro backend of stdb-services; depend on stdb-services instead."
+name = "stdb-macros"
+description = "Proc-macro backend for the stdb crates; depend on the crate that re-exports it."
 readme = "README.md"
 version.workspace = true
 edition.workspace = true
