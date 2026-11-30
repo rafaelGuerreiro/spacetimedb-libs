@@ -13,7 +13,7 @@ keywords = ["spacetimedb", "macro", "services", "reducer"]
 categories = ["development-tools", "rust-patterns"]
 
 [dependencies]
-stdb-services-macros.workspace = true
+stdb-macros.workspace = true
 spacetimedb.workspace = true
 
 [lints]

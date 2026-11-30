@@ -20,5 +20,5 @@ fn charge(ctx: &ReducerContext, amount: u64) -> DbResult<()> {
 }
 ```
 
-The `Ext` trait name is built by the small `stdb-services-macros` proc-macro crate, which `stdb-services` re-exports, so
+The `Ext` trait name is built by the small `stdb-macros` proc-macro crate, which `stdb-services` re-exports, so
 you never depend on it directly. The macro refers to `spacetimedb` through `$crate`, so the calling module needs no extra import for it.
