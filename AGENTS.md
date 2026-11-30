@@ -58,8 +58,8 @@ Run fmt, clippy, the tests and the wasm check after every change. Never run `car
 - One crate per system. Crates don't share a "common" crate. They depend only on the crates they use.
 - Errors: `DbError` / `DbResult` come from `stdb-error`. Map errors with `ErrorMapper` / `ResultExt`
   (`map_internal_ctx`, `map_conflict_ctx`, ...) instead of formatting new errors.
-- Validation logic lives in `stdb-validate`. Use `ValidationError` for input validation failures, and put the field
-  name in the message.
+- Validation logic lives in `stdb-validate`. Validate input with the builder (`ctx.validate().string().name("x")...`), and
+  use `ValidationError` for failures it has no rule for, with the field name in the message.
 - Cross-crate reactions go through `stdb-signal`, not direct calls between plugin crates.
 - Use `spacetimedb` features when they exist (for example `spacetimedb::Uuid`, `ctx.new_uuid_v7()`) instead of
   writing your own.

@@ -1,15 +1,15 @@
 use spacetimedb::SpacetimeType;
 use std::collections::HashSet;
 use stdb_error::DbResult;
-use stdb_validate::{validate_str, validate_usize};
+use stdb_validate::validate;
 
 // Caps match the strictest provider limit that a module can hit without extra configuration.
-const MAX_STATE_LEN: u64 = 1_000_000;
+const MAX_STATE_LEN: usize = 1_000_000;
 const MAX_QUESTIONS: usize = 400;
-const MAX_NAME_LEN: u64 = 64;
-const MAX_INSTRUCTIONS_LEN: u64 = 20_000;
-const MAX_OPTION_LEN: u64 = 256;
-const MAX_DESCRIPTION_LEN: u64 = 2_000;
+const MAX_NAME_LEN: usize = 64;
+const MAX_INSTRUCTIONS_LEN: usize = 20_000;
+const MAX_OPTION_LEN: usize = 256;
+const MAX_DESCRIPTION_LEN: usize = 2_000;
 const MIN_CHOICES: usize = 2;
 const MAX_CHOICES: usize = 255;
 const MIN_LEVELS: usize = 2;
@@ -127,8 +127,8 @@ impl DecisionRequestV1 {
     /// Checks the request before any token lookup or HTTP call, so a bad request fails fast.
     #[must_use = "a validation result must be checked"]
     pub fn validate(&self) -> DbResult<()> {
-        validate_str("state", &self.state, 1, MAX_STATE_LEN)?;
-        validate_usize("questions", self.questions.len(), 1, MAX_QUESTIONS)?;
+        validate_text("state", &self.state, 1, MAX_STATE_LEN)?;
+        validate_count("questions", self.questions.len(), 1, MAX_QUESTIONS)?;
 
         let mut names = HashSet::new();
         for (index, question) in self.questions.iter().enumerate() {
@@ -143,10 +143,25 @@ impl DecisionRequestV1 {
     }
 }
 
+pub(crate) fn validate_text(name: &str, value: &str, min: usize, max: usize) -> DbResult<()> {
+    validate()
+        .string()
+        .name(name)
+        .range(min..=max)
+        .max_bytes(max)
+        .validate(value)?;
+    Ok(())
+}
+
+fn validate_count(name: &str, value: usize, min: usize, max: usize) -> DbResult<()> {
+    validate().number().name(name).range(min..=max).validate(value)?;
+    Ok(())
+}
+
 fn validate_question(index: usize, question: &DecisionQuestionV1) -> DbResult<()> {
-    validate_str(format!("questions[{index}].name"), &question.name, 1, MAX_NAME_LEN)?;
-    validate_str(
-        format!("questions[{index}].instructions"),
+    validate_text(&format!("questions[{index}].name"), &question.name, 1, MAX_NAME_LEN)?;
+    validate_text(
+        &format!("questions[{index}].instructions"),
         &question.instructions,
         1,
         MAX_INSTRUCTIONS_LEN,
@@ -155,12 +170,17 @@ fn validate_question(index: usize, question: &DecisionQuestionV1) -> DbResult<()
     match &question.kind {
         DecisionQuestionKindV1::Predicate => Ok(()),
         DecisionQuestionKindV1::Choice(choices) => {
-            validate_usize(format!("questions[{index}].choices"), choices.len(), MIN_CHOICES, MAX_CHOICES)?;
+            validate_count(
+                &format!("questions[{index}].choices"),
+                choices.len(),
+                MIN_CHOICES,
+                MAX_CHOICES,
+            )?;
             let entries = choices.iter().map(|choice| (&choice.value, &choice.description));
             validate_options(index, "choices", "value", entries)
         },
         DecisionQuestionKindV1::Score(levels) => {
-            validate_usize(format!("questions[{index}].levels"), levels.len(), MIN_LEVELS, MAX_LEVELS)?;
+            validate_count(&format!("questions[{index}].levels"), levels.len(), MIN_LEVELS, MAX_LEVELS)?;
             let entries = levels.iter().map(|level| (&level.label, &level.description));
             validate_options(index, "levels", "label", entries)
         },
@@ -176,9 +196,9 @@ fn validate_options<'a>(
     let mut seen = HashSet::new();
     for (position, (value, description)) in entries.enumerate() {
         let field = format!("questions[{index}].{list}[{position}]");
-        validate_str(format!("{field}.{key}"), value, 1, MAX_OPTION_LEN)?;
+        validate_text(&format!("{field}.{key}"), value, 1, MAX_OPTION_LEN)?;
         if let Some(description) = description {
-            validate_str(format!("{field}.description"), description, 0, MAX_DESCRIPTION_LEN)?;
+            validate_text(&format!("{field}.description"), description, 0, MAX_DESCRIPTION_LEN)?;
         }
         // Answers refer to options by this key, so a duplicate would make them ambiguous.
         if !seen.insert(value.as_str()) {

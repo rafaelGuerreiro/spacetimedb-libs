@@ -2,14 +2,15 @@ use crate::{
     DecisionProviderV1, DecisionRequestV1, DecisionResponseV1,
     client::{self, missing_token},
     token::stdb_decision_token_v1,
+    types::validate_text,
 };
 use spacetimedb::{Identity, ProcedureContext, ReducerContext, SpacetimeType, Table, Timestamp};
 use std::time::Duration;
 use stdb_error::{DbError, DbResult, ResultExt};
 use stdb_signal::{Signal, SignalExt};
-use stdb_validate::{ValidateExt, validate_str, validate_u32, validate_u64};
+use stdb_validate::{ValidateExt, validate};
 
-const MAX_TAG_LEN: u64 = 256;
+const MAX_TAG_LEN: usize = 256;
 const MAX_ATTEMPTS: u32 = 10;
 // An attempt is a few short transactions plus one HTTP call that the platform cuts off at 500 ms. The next
 // attempt must not start while the previous one can still be running, so the delay has a floor well above that.
@@ -36,13 +37,17 @@ impl DecisionRetryV1 {
     /// Checks the attempt count and the delay bounds.
     #[must_use = "a validation result must be checked"]
     pub fn validate(&self) -> DbResult<()> {
-        validate_u32("retry.max_attempts", self.max_attempts, 1, MAX_ATTEMPTS)?;
-        validate_u64(
-            "retry.delay_millis",
-            self.delay_millis,
-            MIN_RETRY_DELAY_MILLIS,
-            MAX_RETRY_DELAY_MILLIS,
-        )
+        validate()
+            .number()
+            .name("retry.max_attempts")
+            .range(1..=MAX_ATTEMPTS)
+            .validate(self.max_attempts)?;
+        validate()
+            .number()
+            .name("retry.delay_millis")
+            .range(MIN_RETRY_DELAY_MILLIS..=MAX_RETRY_DELAY_MILLIS)
+            .validate(self.delay_millis)?;
+        Ok(())
     }
 }
 
@@ -222,7 +227,7 @@ impl DecisionQueueExt for ReducerContext {
 #[must_use = "a validation result must be checked"]
 fn validate_queued(request: &DecisionRequestV1, tag: &str, retry: &DecisionRetryV1) -> DbResult<()> {
     request.validate()?;
-    validate_str("tag", tag, 0, MAX_TAG_LEN)?;
+    validate_text("tag", tag, 0, MAX_TAG_LEN)?;
     retry.validate()
 }
 

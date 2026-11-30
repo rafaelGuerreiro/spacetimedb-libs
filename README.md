@@ -9,7 +9,7 @@ Contains Rust libraries that provide common backend functionalities for Spacetim
 
 - **`stdb-error`**: Shared `DbError` / `DbResult` types and error mapping helpers
 - **`stdb-uuid`**: Uuid generation (`try_uuid_v4`, `uuid_v7`, ...)
-- **`stdb-validate`**: Input validation for strings, numbers and uuids
+- **`stdb-validate`**: Input validation builder for strings, numbers, uuids and lists
 - **`stdb-dice`**: Dice rolls on the reducer RNG
 - **`stdb-duration`**: `Duration` and `Timestamp` helpers
 - **`stdb-signal`**: In-module signal bus: sync handlers in the same transaction, deferred handlers in their own
@@ -24,19 +24,19 @@ Runnable example modules live in [`/rust/examples`](rust/examples/README.md).
 
 ```toml
 [dependencies]
-stdb-error = "0.3.0"
-stdb-uuid = "0.3.0"
-stdb-validate = "0.3.0"
+stdb-error = "0.4.0"
+stdb-uuid = "0.4.0"
+stdb-validate = "0.4.0"
 ```
 
 ```rust
 use spacetimedb::ReducerContext;
 use stdb_uuid::UuidExt;
 use stdb_error::DbResult;
-use stdb_validate::validate_str;
+use stdb_validate::ValidateExt;
 
 fn create(ctx: &ReducerContext, display_name: String) -> DbResult<()> {
-    validate_str("display_name", &display_name, 3, 20)?;
+    let display_name = ctx.validate().string().name("display_name").trim().range(3..=20).validate(&display_name)?;
     let id = ctx.try_uuid_v7()?;
     // ...
     Ok(())
@@ -52,8 +52,8 @@ cargo add stdb-error stdb-uuid stdb-validate
 ```
 
 All crates share one version and are released together. While the version is `0.x`, a minor bump may break the API, so
-depend on a matching minor (`"0.3"`) across crates. `stdb-inventory` and `stdb-match` have no real code yet and are
-excluded from the 0.3.0 release (`publish = false`).
+depend on a matching minor (`"0.4"`) across crates. `stdb-inventory` and `stdb-match` have no real code yet and are
+excluded from the 0.4.0 release (`publish = false`).
 
 The release workflow publishes the crates in dependency order (`cargo publish --workspace` handles the ordering).
 
