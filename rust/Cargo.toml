@@ -23,7 +23,7 @@ stdb-macros = { path = "libs/stdb-macros", version = "0.4.0" }
 stdb-services = { path = "libs/stdb-services", version = "0.4.0" }
 stdb-decision = { path = "libs/stdb-decision", version = "0.4.0" }
 
-spacetimedb = { version = "^2.14", features = ["unstable"] }
+spacetimedb = { version = "^2.17", features = ["unstable"] }
 log = "^0.4"
 thiserror = "^2.0"
 regex = "^1"
