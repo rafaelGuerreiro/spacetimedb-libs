@@ -60,7 +60,7 @@ broken pattern fails in CI.
 ## Access checks
 
 `ctx.require_internal_access()`: only internal callers (scheduled reducers and procedures) may call. On `ReducerContext`
-it uses `ctx.sender_auth().is_internal()`. `ProcedureContext` has no `sender_auth` in SpacetimeDB 2.14, so it compares
+it uses `ctx.sender_auth().is_internal()`. `ProcedureContext` has no `sender_auth` in SpacetimeDB 2.17, so it compares
 sender with the database identity. Both fail with E403 (`DbError::Forbidden`).
 
 ## Upgrading from 0.3
