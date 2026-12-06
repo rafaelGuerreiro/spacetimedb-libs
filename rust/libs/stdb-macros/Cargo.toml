@@ -9,7 +9,7 @@ homepage.workspace = true
 repository.workspace = true
 authors.workspace = true
 license.workspace = true
-keywords = ["spacetimedb", "macro", "services", "proc-macro"]
+keywords = ["spacetimedb", "macro", "services", "signal", "proc-macro"]
 categories = ["development-tools", "rust-patterns"]
 
 [lib]
@@ -18,7 +18,10 @@ proc-macro = true
 [dependencies]
 proc-macro2 = { version = "^1.0", default-features = false }
 quote = { version = "^1.0", default-features = false }
-syn = { version = "^2.0", default-features = false, features = ["parsing", "proc-macro", "printing"] }
+syn = { version = "^2.0", default-features = false, features = ["parsing", "proc-macro", "printing", "full"] }
+
+[dev-dependencies]
+proc-macro2 = { version = "^1.0", default-features = false, features = ["span-locations"] }
 
 [lints]
 workspace = true
