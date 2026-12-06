@@ -5,23 +5,32 @@ the state machine. Your module owns the game: its tables keyed by `match_id`, wh
 
 ```toml
 [dependencies]
-stdb-match = "0.4.0"
-stdb-signal = "0.4.0"
+stdb-match = "0.5.0"
+stdb-signal = "0.5.0"
 ```
 
 The crate ships no client reducers, like the other crates here: your reducers authorize the caller and call
 `ctx.matches()`. Players are passed explicitly, so generated or bot identities need no special path.
 
 ```rust
-use stdb_match::{MatchExt, MatchRulesV1, SeatOrder, VisibilityV1};
+use stdb_match::{MatchExt, MatchRulesV1, MissLimitV1, MissPolicyV1, SeatOrder, VisibilityV1};
 
 #[reducer]
 fn create_duel(ctx: &ReducerContext) -> DbResult<()> {
-    let mut rules = MatchRulesV1::new("duel", 2);
-    rules.turn_based = true;
-    rules.turn_seconds = Some(30);
-    rules.miss_limit = Some(3);
-    rules.reconnect_grace_seconds = 60;
+    let rules = MatchRulesV1 {
+        mode: "duel".to_string(),
+        capacity: 2,
+        min_players: 2,
+        require_ready: false,
+        turn_based: true,
+        turn_seconds: Some(30),
+        miss_limit: Some(MissLimitV1 {
+            count: 3,
+            policy: MissPolicyV1::Forfeit,
+        }),
+        reconnect_grace_seconds: 60,
+        end_below_active: 1,
+    };
     ctx.matches().create(ctx.sender(), rules, VisibilityV1::Public)?;
     Ok(())
 }
@@ -35,26 +44,28 @@ fn start_duel(ctx: &ReducerContext) -> DbResult<()> {
 ## Rules
 
 `MatchRulesV1` is data, not a trait, because a scheduled reducer cannot call your generics and each mode needs its own
-values. It is copied into the match row.
+values. It is copied into the match row. It has no `Default` and no constructor: your module writes every field, so the
+choice of what a missed-turn limit does is always yours.
 
 | Field | Meaning |
 |---|---|
-| `mode` | Your key, 1 to 64 characters. Indexed for listing. |
+| `mode` | Your key, 1 to 64 characters. Indexed for listing and queueing. |
 | `capacity`, `min_players` | Seats, and how many players `start` needs. |
 | `require_ready` | `start` needs every player to have called `set_ready(true)`. |
 | `turn_based` | The match has a current turn that moves between seats. |
 | `turn_seconds` | Seconds a turn lasts. `None` is an untimed turn. |
-| `miss_limit`, `miss_policy` | Consecutive missed turns before the policy applies: `Forfeit` (default, the match goes on) or `EndMatch`. |
-| `reconnect_grace_seconds` | How long a disconnected player keeps their seat. `0` forfeits at the last disconnect. |
+| `miss_limit` | `None` only counts misses. `Some(MissLimitV1 { count, policy })` applies `policy` after `count` consecutive misses: `Forfeit` removes that player and the match goes on, `EndMatch` ends it for everyone. |
+| `reconnect_grace_seconds` | How long a disconnected player keeps their seat. `0` forfeits about a second after the last disconnect. |
 | `end_below_active` | The match ends when the players still in it drop below this. |
 
-`MatchRulesV1::new(mode, capacity)` fills in defaults, and `create` validates the rules.
+`create` and `form_groups` validate the rules.
 
 ## Calls
 
 | Phase | Calls |
 |---|---|
 | Lobby | `create`, `join`, `join_by_code`, `leave`, `kick`, `set_ready`, `start` |
+| Queue | `enqueue`, `dequeue`, `form_groups` |
 | In progress | `end_turn`, `skip_turn`, `forfeit`, `leave`, `finish`, `abort` |
 | Lifecycle | `on_connect`, `on_disconnect` |
 | Housekeeping | `prune_ended`, and the pure `rank_by_score` |
@@ -64,14 +75,28 @@ values. It is copied into the match row.
   is an unlisted link, not access control.
 - The host migrates to the longest-present player when the host leaves.
 - `finish(match_id, Ranking::Scores(..) | Ranking::Placements(..))` is idempotent: only the first call writes results and
-  defers the end event. Players who left or forfeited rank after the others.
+  emits the end event. Players who left or forfeited rank after the others.
 - When the players still in the match drop below `end_below_active`, or the miss policy is `EndMatch`, the crate ends the
   match itself. The remaining players share placement 1 and win, and the others rank by when they left, later is better.
   Call `finish` with scores from your own reducer before that if you want score-based results.
-- Ended matches and their participants stay, as the results, until your module calls `prune_ended(before, limit)`.
+- Ended matches and their participants stay, as the results, until your module calls `prune_ended(before, limit)`. The
+  crate never deletes an ended match on its own, and runs no retention schedule.
 - Errors come from `stdb-error`: `E404` for a missing match or participant, `E409` for a wrong state, a full match or a
   turn that is not the caller's, `E403` for a non-member or non-host, `E418` for bad rules or a bad code. Messages name
   the match id and state, for example `E409: match 42 is InProgress, expected Open`.
+
+## Queue
+
+`enqueue(player, mode)` puts a player in line, one ticket per player. Queueing again with another mode switches the mode and
+keeps the place in line. `dequeue(player)` leaves the line and returns whether the player was in it.
+
+`form_groups(&rules)` takes the tickets of `rules.mode`, oldest first, and starts a match for every full group of
+`rules.capacity` players. Players beyond the last full group keep waiting. Seats are shuffled and every queued player counts
+as ready. The crate owns no queue scheduler: call `form_groups` from your own reducer or interval.
+
+- A player in an open or in-progress match cannot queue (`E409`).
+- `create`, `join`, `join_by_code` and the player's last disconnect delete their ticket, and `form_groups` deletes the
+  ticket of a player who is already in a match.
 
 ## Connections
 
@@ -93,35 +118,35 @@ The crate keeps one presence row per live connection, and a player is online whi
 new connection that lands before the old one drops, never marks the player disconnected. When the last connection goes:
 
 - a lobby player leaves the lobby;
-- an in-progress player is `Disconnected` and keeps the seat for `reconnect_grace_seconds`, then forfeits, unless a new
-  connection restored them first. With a grace of `0` they forfeit at once.
+- an in-progress player is `Disconnected` and keeps the seat for `reconnect_grace_seconds`, then the deadline forfeits
+  them, unless a new connection restored them first. With a grace of `0` the deadline fires about a second later.
 
-Every connection counts, including the short one a CLI or HTTP call opens, so a player needs a live connection to stay in
-a lobby.
+`Disconnected` is a status clients read from the views, not an event. The hooks never run your signal route, so a route
+error cannot reject a connection or undo a disconnect. Every connection counts, including the short one a CLI or HTTP
+call opens, so a player needs a live connection to stay in a lobby.
 
 ## Events
 
-Every call that changes a match defers one `MatchEventV1` to your `stdb-signal` route, after the transition commits. The
-handler runs in its own transaction, so a failing handler cannot roll back or stall a match.
+Every call that changes a match emits one `MatchEventV1` to your `stdb-signal` route, inside the same transaction. The
+crate writes all its rows first and emits last, so a route that calls back into the crate sees consistent state. The
+change and the handler commit or fail together: a route error fails the call, and a failing call leaves no event.
 
 ```rust
-stdb_signal::dispatcher!(route);
-
+#[stdb_signal::route]
 fn route(ctx: &ReducerContext, dispatch: &Dispatch<'_>) -> DbResult<()> {
-    if let Some(event) = dispatch.deferred::<MatchEventV1>()? {
-        return on_match_event(ctx, &event);
+    if let Some(event) = dispatch.emitted::<MatchEventV1>() {
+        return on_match_event(ctx, event);
     }
     Ok(())
 }
 ```
 
-- The event carries `match_id`, a per-match `seq` and the ordered `changes`: `Joined`, `Left`, `Started`, `Disconnected`,
-  `Reconnected`, `Forfeited`, `TurnChanged`, `TurnTimedOut` and `Ended`.
-- The match rows are the source of truth, and the event is only a notification. A deferred row is not retried when its
-  handler fails, and due rows run in no guaranteed order. Make the handler idempotent, use `seq` to tell which event is
-  newer, and rebuild what you missed from the rows. Ended matches stay until pruned, so you can sweep "ended and not yet
-  rewarded" with your own marker.
-- Anything that must be atomic with the call, do from the return value of the call you made yourself.
+- The event carries `match_id` and the ordered `changes`: `Joined`, `Left`, `Started`, `Forfeited`, `TurnChanged`,
+  `TurnTimedOut` and `Ended`. One call emits at most one event per match.
+- Rewards and other writes you make in the route are atomic with the change.
+- A scheduled transition (a turn timeout or a grace forfeit) runs in a reducer the scheduler calls. If your route fails
+  there, the deadline row stays and fires again one interval later, so a match never freezes. A route that never stops
+  failing logs an error every interval until it is fixed, and `abort` ends the match by hand.
 
 ## Tables, reducers and views
 
@@ -135,17 +160,21 @@ Everything is private except the views. Clients read through views and never wri
 | `stdb_match_membership_v1` | private table | the match a player is in, or was in last |
 | `stdb_match_turn_v1` | private table | the current turn of a turn-based match |
 | `stdb_match_code_v1` | private table | join codes of open private matches |
-| `stdb_match_oneshot_deadline_v1` | private scheduled table | turn and reconnect deadlines |
-| `stdb_match_oneshot_deadline_scheduled_v1` | scheduled reducer | applies a deadline if it is still current, otherwise does nothing |
+| `stdb_match_ticket_v1` | private table | players waiting in the queue |
+| `stdb_match_interval_deadline_v1` | private scheduled table | turn and reconnect deadlines |
+| `stdb_match_interval_deadline_scheduled_v1` | scheduled reducer | applies a deadline if it is still current and deletes its row |
 | `vw_stdb_match_my_match_v1` | view | the caller's match, with its join code |
 | `vw_stdb_match_my_participants_v1` | view | the seats of the caller's match |
 | `vw_stdb_match_my_turn_v1` | view | the turn of the caller's match |
 | `vw_stdb_match_open_v1` | view | public open matches, never with a join code |
 
 The views are procedural: a membership point read, then the match by primary key, and one single-column index lookup for
-the seats. They stay on key-level point reads. The open listing is an `AnonymousViewContext` view, so it is computed once
+the seats. They read by primary key and single-column index only. The open listing is an `AnonymousViewContext` view, so it is computed once
 for every subscriber.
 
-A deadline row is deleted by the scheduler before its reducer runs and is not retried, so the reducer checks that the row
-is still current and returns `Ok(())` otherwise: a turn deadline needs the same turn number, and a grace deadline needs
-the player still `Disconnected` with the same disconnect count.
+Deadlines are interval rows: SpacetimeDB keeps an interval row after its reducer ran, even when the reducer failed, and runs
+it again one interval later. The reducer checks that the row is still current, applies the transition and deletes its own
+row. A stale row is deleted without a change: a turn deadline needs the same turn number, and a grace deadline needs the
+player still `Disconnected` with the same disconnect count. Every path that supersedes a deadline (the turn ends, the player
+reconnects, the match ends) deletes its row. After a module restart the host queues interval rows again from the restart,
+so a pending deadline can stretch by up to one interval.

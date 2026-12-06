@@ -1,6 +1,6 @@
 [package]
 name = "stdb-match"
-description = "Lobbies, match lifecycle, turn timers and reconnect grace for SpacetimeDB modules."
+description = "Lobbies, a FIFO queue, match lifecycle, turn deadlines and reconnect grace for SpacetimeDB modules."
 readme = "README.md"
 version.workspace = true
 edition.workspace = true

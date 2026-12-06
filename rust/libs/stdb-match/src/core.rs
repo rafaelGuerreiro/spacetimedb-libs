@@ -1,7 +1,7 @@
 use crate::{
-    DeadlineKindV1, GraceDeadlineV1, MatchChangeV1, MatchEndV1, MatchRulesV1, MatchStateV1, MissPolicyV1, ParticipantId,
-    ParticipantStatusV1, Ranking, StdbMatchMembershipV1, StdbMatchParticipantV1, StdbMatchTurnV1, StdbMatchV1, TurnChangeV1,
-    VisibilityV1,
+    DeadlineKindV1, GraceDeadlineV1, MatchChangeV1, MatchEndV1, MatchRulesV1, MatchStateV1, MissLimitV1, MissPolicyV1,
+    ParticipantId, ParticipantStatusV1, Ranking, StdbMatchMembershipV1, StdbMatchParticipantV1, StdbMatchTicketV1,
+    StdbMatchTurnV1, StdbMatchV1, TurnChangeV1, VisibilityV1,
 };
 use spacetimedb::{Identity, Timestamp};
 use std::{collections::HashMap, time::Duration};
@@ -19,7 +19,7 @@ pub(crate) struct Session {
 #[derive(Debug, Default)]
 pub(crate) struct Effects {
     pub(crate) changes: Vec<MatchChangeV1>,
-    pub(crate) deadlines: Vec<(Timestamp, DeadlineKindV1)>,
+    pub(crate) deadlines: Vec<(Duration, DeadlineKindV1)>,
     pub(crate) removed: Vec<StdbMatchParticipantV1>,
     pub(crate) dropped_code: Option<String>,
     pub(crate) delete_match: bool,
@@ -109,7 +109,6 @@ pub(crate) fn new_lobby(
         listing: visibility == VisibilityV1::Public,
         join_code: code,
         host: Some(host),
-        event_seq: 0,
         created_at: now,
         started_at: None,
         ended_at: Timestamp::UNIX_EPOCH,
@@ -122,6 +121,27 @@ pub(crate) fn new_lobby(
     let mut effects = Effects::default();
     seat_player(&mut session, &mut effects, host, now);
     (session, effects)
+}
+
+/// Queued players already agreed to play, so the group is seated ready. The first player is the host.
+pub(crate) fn new_group(players: &[Identity], rules: MatchRulesV1, now: Timestamp) -> DbResult<(Session, Effects)> {
+    let Some((host, others)) = players.split_first() else {
+        return Err(DbError::internal("a queued group has no players"));
+    };
+    let (mut session, mut effects) = new_lobby(*host, rules, VisibilityV1::Private, None, now);
+    for player in others {
+        effects.changes.extend(join(&mut session, *player, true, now)?.changes);
+    }
+    for part in &mut session.parts {
+        part.ready = true;
+    }
+    Ok((session, effects))
+}
+
+/// Takes tickets oldest first, `capacity` at a time. Players beyond the last full group keep waiting.
+pub(crate) fn fifo_groups(mut tickets: Vec<StdbMatchTicketV1>, capacity: usize) -> Vec<Vec<StdbMatchTicketV1>> {
+    tickets.sort_by_key(|ticket| (ticket.entered_at, ticket.player));
+    tickets.chunks_exact(capacity.max(1)).map(<[_]>::to_vec).collect()
 }
 
 fn seat_player(session: &mut Session, effects: &mut Effects, player: Identity, now: Timestamp) {
@@ -264,11 +284,12 @@ fn assign_seats(session: &mut Session, order: &[ParticipantId]) -> DbResult<()> 
 
 fn begin_turn(session: &mut Session, effects: &mut Effects, turn: u32, idx: usize, now: Timestamp) {
     let part = &session.parts[idx];
-    let deadline = session
+    let length = session
         .m
         .rules
         .turn_seconds
-        .map(|seconds| now + Duration::from_secs(u64::from(seconds)));
+        .map(|seconds| Duration::from_secs(u64::from(seconds)));
+    let deadline = length.map(|length| now + length);
     session.turn = Some(StdbMatchTurnV1 {
         match_id: session.m.match_id,
         turn,
@@ -281,8 +302,8 @@ fn begin_turn(session: &mut Session, effects: &mut Effects, turn: u32, idx: usiz
         turn,
         player: part.player,
     }));
-    if let Some(deadline) = deadline {
-        effects.deadlines.push((deadline, DeadlineKindV1::Turn(turn)));
+    if let Some(length) = length {
+        effects.deadlines.push((length, DeadlineKindV1::Turn(turn)));
     }
 }
 
@@ -357,14 +378,13 @@ fn miss_turn(session: &mut Session, effects: &mut Effects, idx: usize, now: Time
             .changes
             .push(MatchChangeV1::TurnTimedOut(TurnChangeV1 { turn: turn.turn, player }));
     }
-    let rules = &session.m.rules;
-    let (limit, policy) = (rules.miss_limit, rules.miss_policy);
+    let limit = session.m.rules.miss_limit;
     let part = &mut session.parts[idx];
     part.misses = part.misses.saturating_add(1);
-    if !limit.is_some_and(|limit| part.misses >= limit) {
+    let Some(MissLimitV1 { policy, .. }) = limit.filter(|limit| part.misses >= limit.count) else {
         advance_turn(session, effects, now);
         return;
-    }
+    };
     match policy {
         MissPolicyV1::Forfeit => depart(session, effects, idx, ParticipantStatusV1::Forfeited, now),
         MissPolicyV1::EndMatch => {
@@ -425,25 +445,20 @@ pub(crate) fn leave(session: &mut Session, player: Identity, now: Timestamp) -> 
     Ok(effects)
 }
 
-pub(crate) fn player_offline(session: &mut Session, player: Identity, now: Timestamp) -> DbResult<Effects> {
+pub(crate) fn player_offline(session: &mut Session, player: Identity) -> Effects {
     let mut effects = Effects::default();
     let Some(idx) = session.parts.iter().position(|part| part.player == player && in_play(part)) else {
-        return Ok(effects);
+        return effects;
     };
     match session.m.state {
         MatchStateV1::Open => remove_from_lobby(session, &mut effects, idx),
         MatchStateV1::InProgress => {
-            let grace = session.m.rules.reconnect_grace_seconds;
-            if grace == 0 {
-                depart(session, &mut effects, idx, ParticipantStatusV1::Forfeited, now);
-                return Ok(effects);
-            }
+            let grace = Duration::from_secs(u64::from(session.m.rules.reconnect_grace_seconds.max(1)));
             let part = &mut session.parts[idx];
             part.status = ParticipantStatusV1::Disconnected;
             part.disconnects += 1;
-            effects.changes.push(MatchChangeV1::Disconnected(player));
             effects.deadlines.push((
-                now + Duration::from_secs(u64::from(grace)),
+                grace,
                 DeadlineKindV1::Grace(GraceDeadlineV1 {
                     participant_id: part.participant_id,
                     disconnects: part.disconnects,
@@ -452,13 +467,12 @@ pub(crate) fn player_offline(session: &mut Session, player: Identity, now: Times
         },
         MatchStateV1::Ended => {},
     }
-    Ok(effects)
+    effects
 }
 
 pub(crate) fn player_online(session: &mut Session, player: Identity) -> Effects {
-    let mut effects = Effects::default();
     if session.m.state != MatchStateV1::InProgress {
-        return effects;
+        return Effects::default();
     }
     let reconnecting = session
         .parts
@@ -466,9 +480,23 @@ pub(crate) fn player_online(session: &mut Session, player: Identity) -> Effects 
         .find(|part| part.player == player && part.status == ParticipantStatusV1::Disconnected);
     if let Some(part) = reconnecting {
         part.status = ParticipantStatusV1::Active;
-        effects.changes.push(MatchChangeV1::Reconnected(player));
     }
-    effects
+    Effects::default()
+}
+
+/// Whether the deadline still describes the match: the same turn is on, or the same disconnect is still waiting.
+pub(crate) fn is_current(kind: &DeadlineKindV1, session: &Session) -> bool {
+    if session.m.state != MatchStateV1::InProgress {
+        return false;
+    }
+    match kind {
+        DeadlineKindV1::Turn(turn) => session.turn.as_ref().is_some_and(|current| current.turn == *turn),
+        DeadlineKindV1::Grace(grace) => session.parts.iter().any(|part| {
+            part.participant_id == grace.participant_id
+                && part.status == ParticipantStatusV1::Disconnected
+                && part.disconnects == grace.disconnects
+        }),
+    }
 }
 
 pub(crate) fn grace_deadline(
@@ -658,11 +686,21 @@ mod tests {
     }
 
     fn turn_rules(players: u16) -> MatchRulesV1 {
-        let mut rules = MatchRulesV1::new("duel", players);
-        rules.turn_based = true;
-        rules.turn_seconds = Some(30);
-        rules.end_below_active = 1;
-        rules
+        MatchRulesV1 {
+            mode: "duel".to_string(),
+            capacity: players,
+            min_players: players.min(2),
+            require_ready: false,
+            turn_based: true,
+            turn_seconds: Some(30),
+            miss_limit: None,
+            reconnect_grace_seconds: 0,
+            end_below_active: 1,
+        }
+    }
+
+    fn miss_limit(count: u16, policy: MissPolicyV1) -> Option<MissLimitV1> {
+        Some(MissLimitV1 { count, policy })
     }
 
     fn status(session: &Session, n: u8) -> ParticipantStatusV1 {
@@ -688,9 +726,9 @@ mod tests {
     }
 
     #[test]
-    fn reaching_the_miss_limit_forfeits_by_default_and_the_match_goes_on() {
+    fn reaching_the_miss_limit_can_forfeit_the_player_and_the_match_goes_on() {
         let mut rules = turn_rules(3);
-        rules.miss_limit = Some(2);
+        rules.miss_limit = miss_limit(2, MissPolicyV1::Forfeit);
         let mut session = playing(rules, 3);
 
         turn_deadline(&mut session, 1, at(40));
@@ -709,8 +747,7 @@ mod tests {
     #[test]
     fn reaching_the_miss_limit_can_end_the_match_instead() {
         let mut rules = turn_rules(3);
-        rules.miss_limit = Some(1);
-        rules.miss_policy = MissPolicyV1::EndMatch;
+        rules.miss_limit = miss_limit(1, MissPolicyV1::EndMatch);
         let mut session = playing(rules, 3);
 
         let effects = turn_deadline(&mut session, 1, at(40));
@@ -730,7 +767,7 @@ mod tests {
 
     #[test]
     fn host_moves_to_the_longest_present_player() {
-        let (mut session, _) = new_lobby(player(1), MatchRulesV1::new("duel", 4), VisibilityV1::Public, None, at(0));
+        let (mut session, _) = new_lobby(player(1), turn_rules(4), VisibilityV1::Public, None, at(0));
         join(&mut session, player(3), false, at(5)).unwrap();
         join(&mut session, player(2), false, at(3)).unwrap();
 
@@ -748,6 +785,49 @@ mod tests {
         let scores = [(1, 50), (2, 80), (3, 80), (4, 10), (5, 99)];
         assert_eq!(rank_by_score(&scores, &[5]), vec![(2, 1), (3, 1), (1, 2), (4, 3), (5, 4)]);
         assert!(rank_by_score(&[], &[1]).is_empty());
+    }
+
+    #[test]
+    fn queued_players_form_full_groups_oldest_first() {
+        let ticket = |n: u8, secs: i64| StdbMatchTicketV1 {
+            player: player(n),
+            mode: "duel".to_string(),
+            entered_at: at(secs),
+        };
+        let tickets = vec![ticket(1, 30), ticket(2, 10), ticket(3, 20), ticket(4, 40), ticket(5, 50)];
+
+        let groups = fifo_groups(tickets, 2);
+        let players: Vec<Vec<Identity>> = groups
+            .iter()
+            .map(|group| group.iter().map(|ticket| ticket.player).collect())
+            .collect();
+        assert_eq!(players, vec![vec![player(2), player(3)], vec![player(1), player(4)]]);
+    }
+
+    #[test]
+    fn a_queued_group_starts_with_everyone_ready_even_when_ready_is_required() {
+        let mut rules = turn_rules(2);
+        rules.require_ready = true;
+        let (mut session, _) = new_group(&[player(1), player(2)], rules, at(0)).unwrap();
+        for (id, part) in (1..).zip(session.parts.iter_mut()) {
+            part.participant_id = id;
+        }
+
+        start(&mut session, player(1), &[1, 2], at(1)).unwrap();
+        assert_eq!(session.m.state, MatchStateV1::InProgress);
+        assert_eq!(turn_player(&session), player(1));
+    }
+
+    #[test]
+    fn a_deadline_is_current_only_while_its_turn_is_on() {
+        let mut session = playing(turn_rules(2), 2);
+        assert!(is_current(&DeadlineKindV1::Turn(1), &session));
+        end_turn(&mut session, player(1), at(11)).unwrap();
+        assert!(!is_current(&DeadlineKindV1::Turn(1), &session));
+        assert!(is_current(&DeadlineKindV1::Turn(2), &session));
+
+        finish(&mut session, Ranking::Scores(&[(1, 1), (2, 2)]), at(12)).unwrap();
+        assert!(!is_current(&DeadlineKindV1::Turn(2), &session));
     }
 
     #[test]
@@ -801,9 +881,9 @@ mod tests {
         rules.reconnect_grace_seconds = 60;
         let mut session = playing(rules, 2);
 
-        let first = player_offline(&mut session, player(2), at(20)).unwrap();
+        let first = player_offline(&mut session, player(2));
         let Some((
-            _,
+            interval,
             DeadlineKindV1::Grace(GraceDeadlineV1 {
                 participant_id,
                 disconnects,
@@ -812,8 +892,9 @@ mod tests {
         else {
             panic!("no grace deadline was scheduled");
         };
+        assert_eq!(interval, Duration::from_secs(60));
         player_online(&mut session, player(2));
-        player_offline(&mut session, player(2), at(30)).unwrap();
+        player_offline(&mut session, player(2));
 
         let stale = grace_deadline(&mut session, participant_id, disconnects, at(80));
         assert!(stale.changes.is_empty());
@@ -822,6 +903,19 @@ mod tests {
         let current = grace_deadline(&mut session, participant_id, disconnects + 1, at(90));
         assert_eq!(status(&session, 2), ParticipantStatusV1::Forfeited);
         assert!(current.changes.contains(&MatchChangeV1::Forfeited(player(2))));
+    }
+
+    #[test]
+    fn a_grace_of_zero_still_waits_one_interval_before_forfeiting() {
+        let mut session = playing(turn_rules(2), 2);
+
+        let effects = player_offline(&mut session, player(2));
+        assert_eq!(status(&session, 2), ParticipantStatusV1::Disconnected);
+        assert!(effects.changes.is_empty());
+        assert_eq!(
+            effects.deadlines.first().map(|(interval, _)| *interval),
+            Some(Duration::from_secs(1))
+        );
     }
 
     #[test]

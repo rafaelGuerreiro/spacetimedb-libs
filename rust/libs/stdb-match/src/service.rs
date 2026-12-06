@@ -1,11 +1,13 @@
 use crate::{
-    DeadlineKindV1, LeaveOutcome, MatchEventV1, MatchId, MatchRulesV1, MatchStateV1, ParticipantId, Ranking, SeatOrder,
-    StdbMatchCodeV1, StdbMatchMembershipV1, StdbMatchOneshotDeadlineV1, StdbMatchPresenceV1, TurnOutcome, VisibilityV1,
+    DeadlineKindV1, LeaveOutcome, MatchChangeV1, MatchEventV1, MatchId, MatchRulesV1, MatchStateV1, ParticipantId, Ranking,
+    SeatOrder, StdbMatchCodeV1, StdbMatchIntervalDeadlineV1, StdbMatchMembershipV1, StdbMatchPresenceV1, StdbMatchTicketV1,
+    TurnOutcome, VisibilityV1,
     core::{self, Effects, PresenceChange, Session},
-    stdb_match_code_v1, stdb_match_membership_v1, stdb_match_oneshot_deadline_v1, stdb_match_participant_v1,
-    stdb_match_presence_v1, stdb_match_turn_v1, stdb_match_v1,
+    stdb_match_code_v1, stdb_match_interval_deadline_v1, stdb_match_membership_v1, stdb_match_participant_v1,
+    stdb_match_presence_v1, stdb_match_ticket_v1, stdb_match_turn_v1, stdb_match_v1,
+    types::validate_mode,
 };
-use spacetimedb::{ReducerContext, Table, Timestamp, rand::seq::SliceRandom};
+use spacetimedb::{ReducerContext, ScheduleAt, Table, Timestamp, rand::seq::SliceRandom};
 use std::ops::Bound;
 use stdb_error::{DbError, DbResult, ResultExt};
 use stdb_signal::SignalExt;
@@ -27,7 +29,8 @@ impl MatchExt for ReducerContext {
     }
 }
 
-/// Lobbies and matches. Every call that changes a match defers one [`MatchEventV1`] to the app's signal route.
+/// Lobbies, matches and the queue. Every call that changes a match emits one [`MatchEventV1`] to the app's signal route,
+/// inside the same transaction.
 #[derive(Clone, Copy)]
 pub struct MatchService<'a> {
     ctx: &'a ReducerContext,
@@ -43,24 +46,11 @@ impl MatchService<'_> {
             VisibilityV1::Public => None,
             VisibilityV1::Private => Some(self.draw_code()?),
         };
-        let (mut session, effects) = core::new_lobby(host, rules, visibility, code.clone(), self.ctx.timestamp);
-
-        let db = &self.ctx.db;
-        session.m = db
-            .stdb_match_v1()
-            .try_insert(session.m)
-            .map_internal_ctx("failed to insert match")?;
-        let match_id = session.m.match_id;
-        for part in &mut session.parts {
-            part.match_id = match_id;
-        }
-        if let Some(code) = code {
-            db.stdb_match_code_v1()
-                .try_insert(StdbMatchCodeV1 { code, match_id })
-                .map_internal_ctx(format!("failed to insert the join code of match {match_id}"))?;
-        }
-        self.apply(session, &effects)?;
-        Ok(match_id)
+        let (session, effects) = core::new_lobby(host, rules, visibility, code.clone(), self.ctx.timestamp);
+        self.drop_ticket(host);
+        let session = self.open_lobby(session, &effects, code)?;
+        self.publish_event(&session, &effects.changes)?;
+        Ok(session.m.match_id)
     }
 
     /// Joins a public open match.
@@ -68,7 +58,8 @@ impl MatchService<'_> {
         core::ensure_free(self.membership(player).as_ref())?;
         let mut session = self.load(match_id)?;
         let effects = core::join(&mut session, player, false, self.ctx.timestamp)?;
-        let session = self.apply(session, &effects)?;
+        self.drop_ticket(player);
+        let session = self.commit(session, &effects)?;
         participant_of(&session, player)
     }
 
@@ -85,7 +76,8 @@ impl MatchService<'_> {
             .ok_or_else(|| DbError::NotFound("no open match has that join code".to_string()))?;
         let mut session = self.load(row.match_id)?;
         let effects = core::join(&mut session, player, true, self.ctx.timestamp)?;
-        self.apply(session, &effects)?;
+        self.drop_ticket(player);
+        self.commit(session, &effects)?;
         Ok(row.match_id)
     }
 
@@ -100,7 +92,7 @@ impl MatchService<'_> {
     pub fn kick(&self, host: spacetimedb::Identity, player: spacetimedb::Identity) -> DbResult<()> {
         let mut session = self.active_session(host)?;
         let effects = core::kick(&mut session, host, player)?;
-        self.apply(session, &effects)?;
+        self.commit(session, &effects)?;
         Ok(())
     }
 
@@ -108,33 +100,81 @@ impl MatchService<'_> {
     pub fn set_ready(&self, player: spacetimedb::Identity, ready: bool) -> DbResult<()> {
         let mut session = self.active_session(player)?;
         let effects = core::set_ready(&mut session, player, ready)?;
-        self.apply(session, &effects)?;
+        self.commit(session, &effects)?;
         Ok(())
     }
 
     /// Starts the lobby of `host`. Turn-based matches begin turn 1 at seat 0.
     pub fn start(&self, host: spacetimedb::Identity, seat_order: SeatOrder) -> DbResult<()> {
-        let mut session = self.active_session(host)?;
-        let mut order: Vec<(Timestamp, ParticipantId)> = session
-            .parts
-            .iter()
-            .map(|part| (part.joined_at, part.participant_id))
-            .collect();
-        order.sort();
-        let mut order: Vec<ParticipantId> = order.into_iter().map(|(_, id)| id).collect();
-        if seat_order == SeatOrder::Shuffled {
-            order.shuffle(&mut self.ctx.rng());
+        let session = self.active_session(host)?;
+        let (session, effects) = self.start_session(session, host, seat_order)?;
+        self.publish_event(&session, &effects.changes)
+    }
+
+    /// Puts `player` in the queue for `mode`. Queueing again with another mode switches the mode and keeps the place in
+    /// line.
+    pub fn enqueue(&self, player: spacetimedb::Identity, mode: &str) -> DbResult<()> {
+        validate_mode(mode)?;
+        core::ensure_free(self.membership(player).as_ref())?;
+        let tickets = self.ctx.db.stdb_match_ticket_v1();
+        let entered_at = tickets
+            .player()
+            .find(player)
+            .map_or(self.ctx.timestamp, |ticket| ticket.entered_at);
+        let ticket = StdbMatchTicketV1 {
+            player,
+            mode: mode.to_string(),
+            entered_at,
+        };
+        if tickets.player().find(player).is_some() {
+            tickets.player().update(ticket);
+            return Ok(());
         }
-        let effects = core::start(&mut session, host, &order, self.ctx.timestamp)?;
-        self.apply(session, &effects)?;
+        tickets
+            .try_insert(ticket)
+            .map_internal_ctx(format!("failed to queue player {player}"))?;
         Ok(())
+    }
+
+    /// Takes `player` out of the queue. Returns whether they were in it.
+    pub fn dequeue(&self, player: spacetimedb::Identity) -> DbResult<bool> {
+        Ok(self.ctx.db.stdb_match_ticket_v1().player().delete(player))
+    }
+
+    /// Matches queued players of `rules.mode` into started matches, oldest ticket first, `rules.capacity` players each.
+    /// Players beyond the last full group keep waiting. A ticket whose player is already in a match is deleted. The
+    /// seats are shuffled and every player counts as ready. Call it from your own reducer or interval.
+    pub fn form_groups(&self, rules: &MatchRulesV1) -> DbResult<Vec<MatchId>> {
+        rules.validate()?;
+        let tickets = self.ctx.db.stdb_match_ticket_v1();
+        let (stale, waiting): (Vec<_>, Vec<_>) = tickets
+            .mode()
+            .filter(&rules.mode)
+            .partition(|ticket| self.membership(ticket.player).is_some_and(|row| row.active));
+        for ticket in stale {
+            tickets.player().delete(ticket.player);
+        }
+        let mut formed = Vec::new();
+        for group in core::fifo_groups(waiting, usize::from(rules.capacity)) {
+            let players: Vec<spacetimedb::Identity> = group.iter().map(|ticket| ticket.player).collect();
+            for player in &players {
+                tickets.player().delete(*player);
+            }
+            let (session, effects) = core::new_group(&players, rules.clone(), self.ctx.timestamp)?;
+            let session = self.open_lobby(session, &effects, None)?;
+            let (session, started) = self.start_session(session, players[0], SeatOrder::Shuffled)?;
+            let changes = [effects.changes, started.changes].concat();
+            self.publish_event(&session, &changes)?;
+            formed.push(session.m.match_id);
+        }
+        Ok(formed)
     }
 
     /// Ends the turn of `player` and moves to the next player still in the match.
     pub fn end_turn(&self, player: spacetimedb::Identity) -> DbResult<TurnOutcome> {
         let mut session = self.active_session(player)?;
         let effects = core::end_turn(&mut session, player, self.ctx.timestamp)?;
-        let session = self.apply(session, &effects)?;
+        let session = self.commit(session, &effects)?;
         Ok(turn_outcome(&session))
     }
 
@@ -142,7 +182,7 @@ impl MatchService<'_> {
     pub fn skip_turn(&self, player: spacetimedb::Identity) -> DbResult<TurnOutcome> {
         let mut session = self.active_session(player)?;
         let effects = core::skip_turn(&mut session, player, self.ctx.timestamp)?;
-        let session = self.apply(session, &effects)?;
+        let session = self.commit(session, &effects)?;
         Ok(turn_outcome(&session))
     }
 
@@ -154,11 +194,11 @@ impl MatchService<'_> {
     }
 
     /// Ends an in-progress match with results. Calling it again for an ended match does nothing, and only the first call
-    /// writes results and defers the end event.
+    /// writes results and emits the end event.
     pub fn finish(&self, match_id: MatchId, ranking: Ranking<'_>) -> DbResult<()> {
         let mut session = self.load(match_id)?;
         let effects = core::finish(&mut session, ranking, self.ctx.timestamp)?;
-        self.apply(session, &effects)?;
+        self.commit(session, &effects)?;
         Ok(())
     }
 
@@ -166,11 +206,12 @@ impl MatchService<'_> {
     pub fn abort(&self, match_id: MatchId) -> DbResult<()> {
         let mut session = self.load(match_id)?;
         let effects = core::abort(&mut session, self.ctx.timestamp);
-        self.apply(session, &effects)?;
+        self.commit(session, &effects)?;
         Ok(())
     }
 
-    /// Call from the app's `client_connected` reducer. The sender comes back to a seat they held while disconnected.
+    /// Call from the app's `client_connected` reducer. The sender comes back to a seat they held while disconnected. It
+    /// never runs the route, so a route error cannot reject a connection.
     pub fn on_connect(&self) -> DbResult<()> {
         let player = self.ctx.sender();
         let connection_id = self
@@ -194,8 +235,10 @@ impl MatchService<'_> {
         Ok(())
     }
 
-    /// Call from the app's `client_disconnected` reducer. A player goes offline with their last connection: a lobby
-    /// player leaves, an in-progress player starts the reconnect grace or forfeits when there is none.
+    /// Call from the app's `client_disconnected` reducer. A player goes offline with their last connection: their queue
+    /// ticket is dropped, a lobby player leaves and an in-progress player starts the reconnect grace: the deadline
+    /// forfeits them unless a new connection restores them first. It never runs the route, so a route error cannot undo
+    /// the disconnect.
     pub fn on_disconnect(&self) -> DbResult<()> {
         let player = self.ctx.sender();
         let connection_id = self
@@ -207,11 +250,12 @@ impl MatchService<'_> {
         if core::disconnected(presence.player().filter(player).count()) != Some(PresenceChange::Offline) {
             return Ok(());
         }
+        self.drop_ticket(player);
         let Some(membership) = self.membership(player).filter(|row| row.active) else {
             return Ok(());
         };
         let mut session = self.load(membership.match_id)?;
-        let effects = core::player_offline(&mut session, player, self.ctx.timestamp)?;
+        let effects = core::player_offline(&mut session, player);
         self.apply(session, &effects)?;
         Ok(())
     }
@@ -237,8 +281,10 @@ impl MatchService<'_> {
         Ok(u32::try_from(ended.len()).unwrap_or(u32::MAX))
     }
 
-    pub(crate) fn run_deadline(&self, job: &StdbMatchOneshotDeadlineV1) -> DbResult<()> {
+    pub(crate) fn run_deadline(&self, job: &StdbMatchIntervalDeadlineV1) -> DbResult<()> {
+        let db = &self.ctx.db;
         let Some(mut session) = self.try_load(job.match_id)? else {
+            db.stdb_match_interval_deadline_v1().job_id().delete(job.job_id);
             return Ok(());
         };
         let now = self.ctx.timestamp;
@@ -246,11 +292,55 @@ impl MatchService<'_> {
             DeadlineKindV1::Turn(turn) => core::turn_deadline(&mut session, turn, now),
             DeadlineKindV1::Grace(grace) => core::grace_deadline(&mut session, grace.participant_id, grace.disconnects, now),
         };
+        db.stdb_match_interval_deadline_v1().job_id().delete(job.job_id);
         if effects.changes.is_empty() {
             return Ok(());
         }
-        self.apply(session, &effects)?;
+        self.commit(session, &effects)?;
         Ok(())
+    }
+
+    fn drop_ticket(&self, player: spacetimedb::Identity) {
+        self.ctx.db.stdb_match_ticket_v1().player().delete(player);
+    }
+
+    fn open_lobby(&self, mut session: Session, effects: &Effects, code: Option<String>) -> DbResult<Session> {
+        let db = &self.ctx.db;
+        session.m = db
+            .stdb_match_v1()
+            .try_insert(session.m)
+            .map_internal_ctx("failed to insert match")?;
+        let match_id = session.m.match_id;
+        for part in &mut session.parts {
+            part.match_id = match_id;
+        }
+        if let Some(code) = code {
+            db.stdb_match_code_v1()
+                .try_insert(StdbMatchCodeV1 { code, match_id })
+                .map_internal_ctx(format!("failed to insert the join code of match {match_id}"))?;
+        }
+        self.apply(session, effects)
+    }
+
+    fn start_session(
+        &self,
+        mut session: Session,
+        host: spacetimedb::Identity,
+        seat_order: SeatOrder,
+    ) -> DbResult<(Session, Effects)> {
+        let mut order: Vec<(Timestamp, ParticipantId)> = session
+            .parts
+            .iter()
+            .map(|part| (part.joined_at, part.participant_id))
+            .collect();
+        order.sort();
+        let mut order: Vec<ParticipantId> = order.into_iter().map(|(_, id)| id).collect();
+        if seat_order == SeatOrder::Shuffled {
+            order.shuffle(&mut self.ctx.rng());
+        }
+        let effects = core::start(&mut session, host, &order, self.ctx.timestamp)?;
+        let session = self.apply(session, &effects)?;
+        Ok((session, effects))
     }
 
     fn membership(&self, player: spacetimedb::Identity) -> Option<StdbMatchMembershipV1> {
@@ -300,7 +390,7 @@ impl MatchService<'_> {
 
     fn outcome(&self, session: Session, effects: &Effects) -> DbResult<LeaveOutcome> {
         let match_id = session.m.match_id;
-        let session = self.apply(session, effects)?;
+        let session = self.commit(session, effects)?;
         Ok(LeaveOutcome {
             match_id,
             ended: session.m.state == MatchStateV1::Ended,
@@ -328,12 +418,23 @@ impl MatchService<'_> {
         }
     }
 
-    fn clear_deadlines(&self, match_id: MatchId) {
-        let deadlines = self.ctx.db.stdb_match_oneshot_deadline_v1();
-        let jobs: Vec<u64> = deadlines.match_id().filter(match_id).map(|job| job.job_id).collect();
-        for job_id in jobs {
+    fn drop_stale_deadlines(&self, session: &Session) {
+        let deadlines = self.ctx.db.stdb_match_interval_deadline_v1();
+        let stale: Vec<u64> = deadlines
+            .match_id()
+            .filter(session.m.match_id)
+            .filter(|job| !core::is_current(&job.kind, session))
+            .map(|job| job.job_id)
+            .collect();
+        for job_id in stale {
             deadlines.job_id().delete(job_id);
         }
+    }
+
+    fn commit(&self, session: Session, effects: &Effects) -> DbResult<Session> {
+        let session = self.apply(session, effects)?;
+        self.publish_event(&session, &effects.changes)?;
+        Ok(session)
     }
 
     fn apply(&self, mut session: Session, effects: &Effects) -> DbResult<Session> {
@@ -347,32 +448,26 @@ impl MatchService<'_> {
             db.stdb_match_code_v1().code().delete(code);
         }
         if effects.delete_match {
-            self.clear_deadlines(match_id);
+            self.drop_stale_deadlines(&session);
             db.stdb_match_turn_v1().match_id().delete(match_id);
             db.stdb_match_v1().match_id().delete(match_id);
             return Ok(session);
         }
 
-        if !effects.changes.is_empty() {
-            session.m.event_seq += 1;
-        }
         db.stdb_match_v1().match_id().update(session.m.clone());
         self.write_participants(&mut session)?;
         self.write_turn(&session);
-        if session.m.state == MatchStateV1::Ended {
-            self.clear_deadlines(match_id);
-        }
-        for (at, kind) in &effects.deadlines {
-            db.stdb_match_oneshot_deadline_v1()
-                .try_insert(StdbMatchOneshotDeadlineV1 {
+        self.drop_stale_deadlines(&session);
+        for (interval, kind) in &effects.deadlines {
+            db.stdb_match_interval_deadline_v1()
+                .try_insert(StdbMatchIntervalDeadlineV1 {
                     job_id: 0,
-                    scheduled_at: (*at).into(),
+                    scheduled_at: ScheduleAt::Interval((*interval).into()),
                     match_id,
                     kind: *kind,
                 })
                 .map_internal_ctx(format!("failed to schedule a deadline for match {match_id}"))?;
         }
-        self.publish_event(&session, effects)?;
         Ok(session)
     }
 
@@ -447,16 +542,13 @@ impl MatchService<'_> {
         table.insert(turn.clone());
     }
 
-    /// The one place that decides how the app hears about a transition. It defers the event, so the handler runs after
-    /// this transaction commits and cannot roll it back. To run it inside the transaction instead, emit it here.
-    fn publish_event(&self, session: &Session, effects: &Effects) -> DbResult<()> {
-        if effects.changes.is_empty() {
+    fn publish_event(&self, session: &Session, changes: &[MatchChangeV1]) -> DbResult<()> {
+        if changes.is_empty() {
             return Ok(());
         }
-        self.ctx.defer(MatchEventV1 {
+        self.ctx.emit(MatchEventV1 {
             match_id: session.m.match_id,
-            seq: session.m.event_seq,
-            changes: effects.changes.clone(),
+            changes: changes.to_vec(),
         })
     }
 }

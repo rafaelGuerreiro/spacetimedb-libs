@@ -1,6 +1,6 @@
 use spacetimedb::{Identity, SpacetimeType, Timestamp};
 use stdb_error::DbResult;
-use stdb_signal::DeferredSignal;
+use stdb_signal::Signal;
 use stdb_validate::{ValidationError, validate};
 
 /// Id of a match.
@@ -11,10 +11,9 @@ pub type ParticipantId = u64;
 const MAX_MODE_LEN: usize = 64;
 
 /// What happens when a player reaches the miss limit.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, SpacetimeType)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, SpacetimeType)]
 pub enum MissPolicyV1 {
-    /// The player forfeits and the match goes on. This is the default.
-    #[default]
+    /// The player forfeits and the match goes on.
     Forfeit,
     /// The whole match ends.
     EndMatch,
@@ -71,7 +70,17 @@ pub enum Ranking<'a> {
     Placements(&'a [(ParticipantId, u16)]),
 }
 
-/// Per-match rules. They are copied into the match row, so changing the app's defaults never changes a running match.
+/// How many consecutive missed turns a player is allowed, and what happens to them or the match after that.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, SpacetimeType)]
+pub struct MissLimitV1 {
+    /// Consecutive missed turns before `policy` applies. At least 1.
+    pub count: u16,
+    /// What reaching `count` does. The caller chooses: the library has no default.
+    pub policy: MissPolicyV1,
+}
+
+/// Per-match rules. They are copied into the match row, so changing the app's rules never changes a running match. There
+/// is no `Default`: the caller sets every field, including what a missed-turn limit does.
 #[derive(Debug, Clone, PartialEq, Eq, SpacetimeType)]
 pub struct MatchRulesV1 {
     /// App key, 1 to 64 characters, such as `"duel"` or `"ranked"`.
@@ -86,43 +95,29 @@ pub struct MatchRulesV1 {
     pub turn_based: bool,
     /// Seconds a turn lasts. `None` is an untimed turn. Needs `turn_based`.
     pub turn_seconds: Option<u32>,
-    /// Consecutive missed turns before `miss_policy` applies. Needs `turn_based`.
-    pub miss_limit: Option<u16>,
-    /// What reaching `miss_limit` does.
-    pub miss_policy: MissPolicyV1,
-    /// Seconds a disconnected player keeps their seat. 0 forfeits at the last disconnect.
+    /// What happens when a player misses too many turns in a row. `None` only counts the misses. Needs `turn_based`.
+    pub miss_limit: Option<MissLimitV1>,
+    /// Seconds a disconnected player keeps their seat. 0 forfeits about a second after the last disconnect.
     pub reconnect_grace_seconds: u32,
     /// The match ends when the players still in it drop below this.
     pub end_below_active: u16,
 }
 
-impl MatchRulesV1 {
-    /// Rules for `mode` with room for `capacity` players: it starts at two players, needs no ready check, has no turns
-    /// and forfeits a player at the last disconnect.
-    pub fn new(mode: impl Into<String>, capacity: u16) -> Self {
-        Self {
-            mode: mode.into(),
-            capacity,
-            min_players: capacity.min(2),
-            require_ready: false,
-            turn_based: false,
-            turn_seconds: None,
-            miss_limit: None,
-            miss_policy: MissPolicyV1::default(),
-            reconnect_grace_seconds: 0,
-            end_below_active: capacity.min(2),
-        }
-    }
+pub(crate) fn validate_mode(mode: &str) -> DbResult<()> {
+    validate()
+        .string()
+        .name("rules.mode")
+        .range(1..=MAX_MODE_LEN)
+        .no_control()
+        .validate(mode)
+        .map(drop)
+}
 
+impl MatchRulesV1 {
     /// Checks the bounds and the rules that depend on each other.
     #[must_use = "a validation result must be checked"]
     pub fn validate(&self) -> DbResult<()> {
-        validate()
-            .string()
-            .name("rules.mode")
-            .range(1..=MAX_MODE_LEN)
-            .no_control()
-            .validate(&self.mode)?;
+        validate_mode(&self.mode)?;
         validate()
             .number()
             .name("rules.capacity")
@@ -149,7 +144,7 @@ impl MatchRulesV1 {
             .name("rules.miss_limit")
             .min(1_u16)
             .optional()
-            .validate(self.miss_limit)?;
+            .validate(self.miss_limit.map(|limit| limit.count))?;
         if !self.turn_based && (self.turn_seconds.is_some() || self.miss_limit.is_some()) {
             return Err(ValidationError::field_invalid(
                 "rules.turn_based",
@@ -161,7 +156,7 @@ impl MatchRulesV1 {
 }
 
 /// A turn and its player, inside a [`MatchChangeV1`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, SpacetimeType)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TurnChangeV1 {
     /// The turn number, starting at 1.
     pub turn: u32,
@@ -170,14 +165,14 @@ pub struct TurnChangeV1 {
 }
 
 /// How a match ended, inside a [`MatchChangeV1`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, SpacetimeType)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MatchEndV1 {
     /// True when it ended with no results.
     pub aborted: bool,
 }
 
 /// One thing that happened to a match. A [`MatchEventV1`] carries them in order.
-#[derive(Debug, Clone, PartialEq, Eq, SpacetimeType)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MatchChangeV1 {
     /// A player entered the lobby.
     Joined(Identity),
@@ -185,10 +180,6 @@ pub enum MatchChangeV1 {
     Left(Identity),
     /// The lobby became an in-progress match.
     Started,
-    /// A player's last connection dropped and the grace period began.
-    Disconnected(Identity),
-    /// A disconnected player came back inside the grace period.
-    Reconnected(Identity),
     /// A player gave up, missed too many turns or ran out of grace.
     Forfeited(Identity),
     /// A new turn began.
@@ -199,22 +190,18 @@ pub enum MatchChangeV1 {
     Ended(MatchEndV1),
 }
 
-/// Deferred to the app's signal route after each transition commits. The rows are the source of truth: the event only
-/// says that something changed, so a handler must be idempotent and can rebuild what it missed from the rows.
-#[derive(Debug, Clone, PartialEq, Eq, SpacetimeType)]
+/// Emitted to the app's signal route inside the transaction of the change it describes, after every row is written. The
+/// change and the handler commit or fail together: a handler error fails the whole call. One call emits at most one
+/// event per match. Connection hooks emit none.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MatchEventV1 {
     /// The match.
     pub match_id: MatchId,
-    /// Per-match counter, one more for every event of that match. Due events run in no guaranteed order: use it to
-    /// tell which is newer.
-    pub seq: u64,
     /// What changed, in order.
     pub changes: Vec<MatchChangeV1>,
 }
 
-impl DeferredSignal for MatchEventV1 {
-    const NAME: &'static str = "stdb_match.event.v1";
-}
+impl Signal for MatchEventV1 {}
 
 /// What the match looks like after a turn moved.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -264,24 +251,50 @@ pub struct StdbMatchListingV1 {
 mod tests {
     use super::*;
 
+    fn rules() -> MatchRulesV1 {
+        MatchRulesV1 {
+            mode: "duel".to_string(),
+            capacity: 2,
+            min_players: 2,
+            require_ready: false,
+            turn_based: false,
+            turn_seconds: None,
+            miss_limit: None,
+            reconnect_grace_seconds: 0,
+            end_below_active: 2,
+        }
+    }
+
+    fn invalid(rules: &MatchRulesV1, field: &str) {
+        assert!(rules.validate().unwrap_err().to_string().contains(field));
+    }
+
     #[test]
-    fn rules_new_is_valid_and_dependent_rules_are_checked() {
-        let rules = MatchRulesV1::new("duel", 2);
-        assert!(rules.validate().is_ok());
+    fn dependent_rules_and_bounds_are_checked() {
+        assert!(rules().validate().is_ok());
 
-        let mut timed = rules.clone();
+        let mut timed = rules();
         timed.turn_seconds = Some(30);
-        assert!(timed.validate().unwrap_err().to_string().contains("rules.turn_based"));
-
+        invalid(&timed, "rules.turn_based");
         timed.turn_based = true;
         assert!(timed.validate().is_ok());
+        timed.turn_seconds = Some(0);
+        invalid(&timed, "rules.turn_seconds");
 
-        let mut bad = rules.clone();
+        let mut limited = rules();
+        limited.turn_based = true;
+        limited.miss_limit = Some(MissLimitV1 {
+            count: 0,
+            policy: MissPolicyV1::Forfeit,
+        });
+        invalid(&limited, "rules.miss_limit");
+
+        let mut bad = rules();
         bad.min_players = 3;
-        assert!(bad.validate().unwrap_err().to_string().contains("rules.min_players"));
+        invalid(&bad, "rules.min_players");
 
-        let mut empty = rules;
+        let mut empty = rules();
         empty.mode.clear();
-        assert!(empty.validate().unwrap_err().to_string().contains("rules.mode"));
+        invalid(&empty, "rules.mode");
     }
 }

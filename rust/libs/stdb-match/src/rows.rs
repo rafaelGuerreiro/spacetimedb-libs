@@ -9,7 +9,7 @@ pub struct GraceDeadlineV1 {
     pub disconnects: u32,
 }
 
-/// What a scheduled deadline row asks the reducer to check.
+/// What a deadline row asks the reducer to check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, SpacetimeType)]
 pub enum DeadlineKindV1 {
     /// The turn with this number timed out.
@@ -56,8 +56,6 @@ mod table {
         pub join_code: Option<String>,
         /// The player who can kick and start. It moves to the longest-present player when the host leaves.
         pub host: Option<Identity>,
-        /// Number of events sent for this match.
-        pub event_seq: u64,
         /// When the lobby was created.
         pub created_at: Timestamp,
         /// When the match started.
@@ -159,15 +157,30 @@ mod table {
         pub match_id: u64,
     }
 
-    /// A turn deadline or a reconnect deadline. The scheduler deletes the row before the reducer runs.
+    /// A player waiting in the queue for a match of their mode.
+    #[table(accessor = stdb_match_ticket_v1, name = "stdb_match_ticket_v1", private)]
+    #[derive(Debug, Clone, PartialEq)]
+    pub struct StdbMatchTicketV1 {
+        /// The player. One ticket per player.
+        #[primary_key]
+        pub player: Identity,
+        /// The mode the player waits for.
+        #[index(btree)]
+        pub mode: String,
+        /// When the player first queued. Switching mode keeps it.
+        pub entered_at: Timestamp,
+    }
+
+    /// A turn deadline or a reconnect deadline. An interval row stays after its reducer runs, even when the reducer fails,
+    /// so a failed transition runs again one interval later. The reducer deletes the row once it is done with it.
     #[table(
-        accessor = stdb_match_oneshot_deadline_v1,
-        name = "stdb_match_oneshot_deadline_v1",
+        accessor = stdb_match_interval_deadline_v1,
+        name = "stdb_match_interval_deadline_v1",
         private,
-        scheduled(stdb_match_oneshot_deadline_scheduled_v1)
+        scheduled(stdb_match_interval_deadline_scheduled_v1)
     )]
     #[derive(Debug, Clone, PartialEq)]
-    pub struct StdbMatchOneshotDeadlineV1 {
+    pub struct StdbMatchIntervalDeadlineV1 {
         /// Id of the job row.
         #[primary_key]
         #[auto_inc]
@@ -181,9 +194,9 @@ mod table {
         pub kind: DeadlineKindV1,
     }
 
-    /// Applies a deadline if it is still current, and does nothing otherwise.
-    #[reducer(name = "stdb_match_oneshot_deadline_scheduled_v1")]
-    pub fn stdb_match_oneshot_deadline_scheduled_v1(ctx: &ReducerContext, job: StdbMatchOneshotDeadlineV1) -> DbResult<()> {
+    /// Applies a deadline if it is still current and deletes its row. A failure leaves the row for the next interval.
+    #[reducer(name = "stdb_match_interval_deadline_scheduled_v1")]
+    pub fn stdb_match_interval_deadline_scheduled_v1(ctx: &ReducerContext, job: StdbMatchIntervalDeadlineV1) -> DbResult<()> {
         ctx.require_internal_access()?;
         ctx.matches().run_deadline(&job)
     }
@@ -214,10 +227,11 @@ mod table {
 }
 
 pub use table::{
-    StdbMatchCodeV1, StdbMatchMembershipV1, StdbMatchOneshotDeadlineV1, StdbMatchParticipantV1, StdbMatchPresenceV1,
-    StdbMatchTurnV1, StdbMatchV1, stdb_match_code_v1, stdb_match_membership_v1, stdb_match_oneshot_deadline_scheduled_v1,
-    stdb_match_oneshot_deadline_v1, stdb_match_participant_v1, stdb_match_presence_v1, stdb_match_turn_v1, stdb_match_v1,
-    vw_stdb_match_my_match_v1, vw_stdb_match_my_participants_v1, vw_stdb_match_my_turn_v1, vw_stdb_match_open_v1,
+    StdbMatchCodeV1, StdbMatchIntervalDeadlineV1, StdbMatchMembershipV1, StdbMatchParticipantV1, StdbMatchPresenceV1,
+    StdbMatchTicketV1, StdbMatchTurnV1, StdbMatchV1, stdb_match_code_v1, stdb_match_interval_deadline_scheduled_v1,
+    stdb_match_interval_deadline_v1, stdb_match_membership_v1, stdb_match_participant_v1, stdb_match_presence_v1,
+    stdb_match_ticket_v1, stdb_match_turn_v1, stdb_match_v1, vw_stdb_match_my_match_v1, vw_stdb_match_my_participants_v1,
+    vw_stdb_match_my_turn_v1, vw_stdb_match_open_v1,
 };
 
 pub(crate) use table::{
