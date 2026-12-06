@@ -42,16 +42,15 @@ impl Dispatch<'_> {
 }
 
 #[cfg(target_arch = "wasm32")]
-#[expect(unsafe_code, reason = "links to the symbol that dispatcher! defines in the app crate")]
+#[expect(unsafe_code, reason = "links to the symbol that #[route] defines in the app crate")]
 unsafe extern "Rust" {
-    // Defined by `dispatcher!` in the app crate. The `_v1` suffix changes when this signature does.
     fn __stdb_signal_dispatch_v1(ctx: &ReducerContext, dispatch: &Dispatch<'_>) -> DbResult<()>;
 }
 
 #[cfg(target_arch = "wasm32")]
-#[expect(unsafe_code, reason = "calls the symbol that dispatcher! defines in the app crate")]
+#[expect(unsafe_code, reason = "calls the symbol that #[route] defines in the app crate")]
 pub(crate) fn route(ctx: &ReducerContext, dispatch: &Dispatch<'_>) -> DbResult<()> {
-    // SAFETY: `dispatcher!` defines the symbol with this exact signature, using the types re-exported from
+    // SAFETY: `#[route]` defines the symbol with this exact signature, using the types re-exported from
     // this crate, so both sides always agree. A missing definition fails at link time.
     unsafe { __stdb_signal_dispatch_v1(ctx, dispatch) }
 }
@@ -61,7 +60,7 @@ thread_local! {
     static NATIVE_ROUTE: std::cell::Cell<Option<Route>> = const { std::cell::Cell::new(None) };
 }
 
-/// Sets the route for native builds (`cargo test`), where `dispatcher!` has no effect.
+/// Sets the route for native builds (`cargo test`), where `#[route]` only type-checks the function.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn set_native_route(route: Option<Route>) {
     NATIVE_ROUTE.with(|cell| cell.set(route));

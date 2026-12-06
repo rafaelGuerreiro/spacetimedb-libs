@@ -15,6 +15,7 @@ categories = ["game-development", "rust-patterns"]
 [dependencies]
 stdb-error.workspace = true
 stdb-validate.workspace = true
+stdb-macros.workspace = true
 spacetimedb.workspace = true
 log.workspace = true
 

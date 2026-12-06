@@ -98,4 +98,4 @@ jobs:
         with:
           workspaces: rust
       - name: Package dry run
-        run: cargo package --workspace --no-verify
+        run: cargo package --workspace --no-verify --exclude test-signal-route-compat
