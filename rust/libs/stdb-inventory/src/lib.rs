@@ -2,7 +2,9 @@
 //!
 //! The app describes its items by implementing [`ItemKind`], writes its own reducers, does its own authorization, and
 //! calls [`InventoryExt::inventory`] on the `ReducerContext`. Every write is planned on an in-memory copy of the
-//! holdings first, so a failed spend or exchange writes nothing.
+//! holdings first, so a failed spend or exchange is rejected before any row changes. A write that fails midway can
+//! still have changed rows, so nothing is kept only when the caller propagates the error and the transaction rolls
+//! back; see [`Inventory`].
 //!
 //! ```ignore
 //! #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -131,10 +133,12 @@ impl<K: ItemKind> Inventory<'_, K> {
         self.write(owner, &changes)
     }
 
-    /// Applies the gains once per owner and grant key, for example `daily:2026-12-06`. Returns `false`, writing
-    /// nothing, when the grant already happened. Map that to a conflict if your reducer should fail.
+    /// Applies the gains once per owner and grant key, for example `daily:2026-12-06`. The key and gains are validated
+    /// first, so a malformed call fails even when the grant already happened. Returns `false`, writing nothing, when
+    /// it did. Map that to a conflict if your reducer should fail.
     pub fn grant_once(&self, owner: Identity, grant_key: &str, gains: &[(K, u64)]) -> DbResult<bool> {
         key::validate_key("grant_key", grant_key)?;
+        plan::validate_lines(gains)?;
         let ledger_key = key::encode(owner, grant_key);
         if self.ctx.db.stdb_inventory_grant_v1().grant_key().find(&ledger_key).is_some() {
             return Ok(false);
