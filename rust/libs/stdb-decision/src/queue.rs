@@ -82,7 +82,7 @@ mod table {
         pub requester: Identity,
         /// What was asked.
         pub request: DecisionRequestV1,
-        /// Opaque text that comes back in [`DecisionCompletedV1`], for example the id of the row you are deciding on.
+        /// Opaque text that comes back in [`DecisionCompletedV1`](crate::DecisionCompletedV1), for example the id of the row you are deciding on.
         pub tag: String,
         /// How many tries and how long to wait between them.
         pub retry: DecisionRetryV1,
