@@ -8,17 +8,21 @@ struct Slot<K> {
     after: u64,
 }
 
-fn members<K: ItemKind>(kind: K) -> Vec<K> {
-    match kind.spend_group() {
-        [] => vec![kind],
-        group => group.to_vec(),
-    }
-}
-
 fn push_unique<K: PartialEq + Copy>(kinds: &mut Vec<K>, kind: K) {
     if !kinds.contains(&kind) {
         kinds.push(kind);
     }
+}
+
+fn members<K: ItemKind>(kind: K) -> Vec<K> {
+    let mut unique = Vec::new();
+    for &member in kind.spend_group() {
+        push_unique(&mut unique, member);
+    }
+    if unique.is_empty() {
+        unique.push(kind);
+    }
+    unique
 }
 
 pub(crate) fn touched<K: ItemKind>(costs: &[(K, u64)], gains: &[(K, u64)]) -> Vec<K> {
@@ -34,9 +38,17 @@ pub(crate) fn touched<K: ItemKind>(costs: &[(K, u64)], gains: &[(K, u64)]) -> Ve
     kinds
 }
 
+pub(crate) fn validate_kind<K: ItemKind>(kind: K) -> DbResult<()> {
+    validate_key("kind", kind.key())?;
+    for member in members(kind) {
+        validate_key("spend group member", member.key())?;
+    }
+    Ok(())
+}
+
 pub(crate) fn validate_lines<K: ItemKind>(lines: &[(K, u64)]) -> DbResult<()> {
     for &(kind, amount) in lines {
-        validate_key("kind", kind.key())?;
+        validate_kind(kind)?;
         validate()
             .number::<u64>()
             .name(&format!("amount of '{}'", kind.key()))
@@ -89,9 +101,6 @@ fn gain_line<K: ItemKind>(slots: &mut [Slot<K>], kind: K, amount: u64) -> DbResu
 }
 
 pub(crate) fn plan<K: ItemKind>(current: &[(K, u64)], costs: &[(K, u64)], gains: &[(K, u64)]) -> DbResult<Vec<(K, u64)>> {
-    validate_lines(costs)?;
-    validate_lines(gains)?;
-
     let mut slots: Vec<Slot<K>> = touched(costs, gains)
         .into_iter()
         .map(|kind| {
@@ -131,6 +140,9 @@ mod tests {
         FreeGem,
         PaidGem,
         Wallet,
+        Coin,
+        Cursed,
+        Blank,
     }
 
     impl ItemKind for Kind {
@@ -140,18 +152,31 @@ mod tests {
                 Kind::FreeGem => "gem_free",
                 Kind::PaidGem => "gem_paid",
                 Kind::Wallet => "wallet",
+                Kind::Coin => "coin",
+                Kind::Cursed => "cursed",
+                Kind::Blank => "",
             }
         }
 
         fn from_key(key: &str) -> Option<Self> {
-            [Kind::Gold, Kind::FreeGem, Kind::PaidGem, Kind::Wallet]
-                .into_iter()
-                .find(|kind| kind.key() == key)
+            [
+                Kind::Gold,
+                Kind::FreeGem,
+                Kind::PaidGem,
+                Kind::Wallet,
+                Kind::Coin,
+                Kind::Cursed,
+                Kind::Blank,
+            ]
+            .into_iter()
+            .find(|kind| kind.key() == key)
         }
 
         fn spend_group(self) -> &'static [Self] {
             match self {
                 Kind::PaidGem | Kind::Wallet => &[Kind::FreeGem, Kind::PaidGem],
+                Kind::Coin => &[Kind::Coin, Kind::Coin],
+                Kind::Cursed => &[Kind::Blank],
                 _ => &[],
             }
         }
@@ -227,9 +252,20 @@ mod tests {
 
     #[test]
     fn a_line_with_amount_zero_is_refused() {
-        let cost = plan::<Kind>(&[], &[(Kind::Gold, 0)], &[]).expect_err("zero cost");
-        assert!(matches!(cost, DbError::Validation(_)));
-        let gain = plan::<Kind>(&[], &[], &[(Kind::Gold, 0)]).expect_err("zero gain");
-        assert!(matches!(gain, DbError::Validation(_)));
+        let err = validate_lines(&[(Kind::Gold, 0)]).expect_err("zero amount");
+        assert!(matches!(err, DbError::Validation(_)));
+    }
+
+    #[test]
+    fn a_group_listing_a_member_twice_charges_in_full() {
+        let current = [(Kind::Coin, 5)];
+        let err = plan(&current, &[(Kind::Coin, 8)], &[]).expect_err("5 does not cover 8");
+        assert_eq!(err.to_string(), "E409: insufficient 'coin': have 5, need 8");
+    }
+
+    #[test]
+    fn a_malformed_group_member_key_is_refused() {
+        let err = validate_lines(&[(Kind::Cursed, 1)]).expect_err("the group lists a member with an empty key");
+        assert!(matches!(err, DbError::Validation(_)));
     }
 }

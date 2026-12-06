@@ -42,19 +42,29 @@ impl ItemKind for Item {
 }
 ```
 
-Paying with `PaidGem` drains `FreeGem` first. Keys are 1 to 64 characters without control characters. Never reuse a key for a different item.
+Paying with `PaidGem` drains `FreeGem` first. Gains always go to the kind named, so list the kind itself in its group if it can be held. Keys are 1 to 64 characters without control characters. Never reuse a key for a different item.
 
 ## Use it from a reducer
 
 ```rust
-use stdb_error::DbResult;
+use stdb_error::{DbError, DbResult};
 use stdb_inventory::InventoryExt;
 
 #[reducer(name = "buy_chest")]
 fn buy_chest(ctx: &ReducerContext) -> DbResult<()> {
-    let inventory = ctx.inventory::<Item>();
-    inventory.exchange(ctx.sender(), &[(Item::PaidGem, 10)], &[(Item::Gold, 500)])?;
-    inventory.grant_once(ctx.sender(), "daily:2026-12-06", &[(Item::Gold, 50)])?;
+    ctx.inventory::<Item>()
+        .exchange(ctx.sender(), &[(Item::PaidGem, 10)], &[(Item::Gold, 500)])
+}
+
+#[reducer(name = "claim_daily")]
+fn claim_daily(ctx: &ReducerContext) -> DbResult<()> {
+    let day = ctx.timestamp.to_micros_since_unix_epoch() / 86_400_000_000;
+    let claimed = ctx
+        .inventory::<Item>()
+        .grant_once(ctx.sender(), &format!("daily:{day}"), &[(Item::Gold, 50)])?;
+    if !claimed {
+        return Err(DbError::Conflict("daily reward already claimed".to_string()));
+    }
     Ok(())
 }
 ```

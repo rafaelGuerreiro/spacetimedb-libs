@@ -26,7 +26,7 @@ mod key;
 mod plan;
 mod store;
 
-use spacetimedb::{Identity, ReducerContext, Table};
+use spacetimedb::{Identity, ReducerContext, Table, log};
 use stdb_error::{DbResult, ResultExt};
 
 pub use store::{
@@ -44,7 +44,8 @@ pub trait ItemKind: Copy + Eq + std::fmt::Debug + 'static {
     fn from_key(key: &str) -> Option<Self>;
 
     /// Ordered kinds that pay for this one, for example a free and a paid variant of one currency. Empty means only
-    /// itself. Spending drains the group in order, and [`Inventory::balance`] sums it.
+    /// itself. Spending drains the group in order, and [`Inventory::balance`] sums it. Gains always go to the kind
+    /// named, so list the kind itself in its group if it can be held.
     fn spend_group(self) -> &'static [Self] {
         &[]
     }
@@ -65,18 +66,22 @@ impl InventoryExt for ReducerContext {
     }
 }
 
-fn known_holdings<K: ItemKind>(rows: impl Iterator<Item = (String, u64)>, owner: Identity) -> Vec<(K, u64)> {
-    rows.filter_map(|(key, amount)| {
-        let kind = K::from_key(&key);
-        if kind.is_none() {
-            log::warn!("skipping unknown item kind '{key}' held by {owner}");
+fn known_holdings<K: ItemKind>(rows: impl Iterator<Item = (String, u64)>) -> (Vec<(K, u64)>, Vec<String>) {
+    let mut known = Vec::new();
+    let mut unknown = Vec::new();
+    for (key, amount) in rows {
+        match K::from_key(&key) {
+            Some(kind) => known.push((kind, amount)),
+            None => unknown.push(key),
         }
-        kind.map(|kind| (kind, amount))
-    })
-    .collect()
+    }
+    (known, unknown)
 }
 
 /// Reads and writes holdings in the caller's transaction.
+///
+/// A write can fail after it changed some rows. Callers must propagate the returned error so the transaction rolls
+/// back, and must not swallow it.
 pub struct Inventory<'a, K> {
     ctx: &'a ReducerContext,
     kinds: std::marker::PhantomData<K>,
@@ -85,6 +90,7 @@ pub struct Inventory<'a, K> {
 impl<K: ItemKind> Inventory<'_, K> {
     /// What the owner holds of `kind`, summed over its spend group. Saturates at `u64::MAX`.
     pub fn balance(&self, owner: Identity, kind: K) -> DbResult<u64> {
+        plan::validate_kind(kind)?;
         let group = plan::touched(&[(kind, 1)], &[]);
         let total: u128 = self
             .read_amounts(owner, &group)
@@ -97,7 +103,11 @@ impl<K: ItemKind> Inventory<'_, K> {
     /// Everything the owner holds. A stored key the app no longer knows is skipped and logged as a warning.
     pub fn holdings(&self, owner: Identity) -> DbResult<Vec<(K, u64)>> {
         let rows = self.ctx.db.stdb_inventory_holding_v1().owner().filter(owner);
-        Ok(known_holdings(rows.map(|row| (row.kind, row.amount)), owner))
+        let (known, unknown) = known_holdings(rows.map(|row| (row.kind, row.amount)));
+        for key in unknown {
+            log::warn!("skipping unknown item kind '{key}' held by {owner}");
+        }
+        Ok(known)
     }
 
     /// Adds every line. A line that would pass `u64::MAX` fails with a conflict and nothing is written.
@@ -113,6 +123,8 @@ impl<K: ItemKind> Inventory<'_, K> {
     /// Takes the costs line by line and then adds the gains, in one step. A kind that is both a cost and a gain nets out.
     /// The app decides prices and contents, and can log what changed from its own arguments.
     pub fn exchange(&self, owner: Identity, costs: &[(K, u64)], gains: &[(K, u64)]) -> DbResult<()> {
+        plan::validate_lines(costs)?;
+        plan::validate_lines(gains)?;
         let kinds = plan::touched(costs, gains);
         let current = self.read_amounts(owner, &kinds);
         let changes = plan::plan(&current, costs, gains)?;
@@ -166,19 +178,15 @@ impl<K: ItemKind> Inventory<'_, K> {
                 continue;
             }
 
-            let row = StdbInventoryHoldingV1 {
-                holding_key,
-                owner,
-                kind: kind.key().to_string(),
-                amount,
-                updated_at: self.ctx.timestamp,
-            };
-            if table.holding_key().find(&row.holding_key).is_some() {
-                table.holding_key().update(row);
-                continue;
-            }
             table
-                .try_insert(row)
+                .holding_key()
+                .try_insert_or_update(StdbInventoryHoldingV1 {
+                    holding_key,
+                    owner,
+                    kind: kind.key().to_string(),
+                    amount,
+                    updated_at: self.ctx.timestamp,
+                })
                 .map_internal_ctx(format!("failed to save '{}'", kind.key()))?;
         }
         Ok(())
@@ -205,7 +213,8 @@ mod tests {
     #[test]
     fn an_unknown_stored_key_is_skipped() {
         let rows = vec![("retired".to_string(), 3), ("gold".to_string(), 5)];
-        let held = known_holdings::<Gold>(rows.into_iter(), Identity::from_byte_array([1; 32]));
-        assert_eq!(held, vec![(Gold, 5)]);
+        let (known, unknown) = known_holdings::<Gold>(rows.into_iter());
+        assert_eq!(known, vec![(Gold, 5)]);
+        assert_eq!(unknown, vec!["retired".to_string()]);
     }
 }

@@ -17,7 +17,6 @@ categories = ["game-development"]
 stdb-error.workspace = true
 stdb-validate.workspace = true
 spacetimedb.workspace = true
-log.workspace = true
 
 [lints]
 workspace = true
