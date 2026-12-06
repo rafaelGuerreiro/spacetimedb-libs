@@ -3,8 +3,7 @@
 //! The app describes its items by implementing [`ItemKind`], writes its own reducers, does its own authorization, and
 //! calls [`InventoryExt::inventory`] on the `ReducerContext`. Every write is planned on an in-memory copy of the
 //! holdings first, so a failed spend or exchange is rejected before any row changes. A write that fails midway can
-//! still have changed rows, so nothing is kept only when the caller propagates the error and the transaction rolls
-//! back; see [`Inventory`].
+//! still have changed rows, so nothing is kept only if the caller propagates the error; see [`Inventory`].
 //!
 //! ```ignore
 //! #[derive(Clone, Copy, PartialEq, Eq, Debug)]
