@@ -15,6 +15,7 @@ Contains Rust libraries that provide common backend functionalities for Spacetim
 - **`stdb-signal`**: In-module signal bus: sync handlers in the same transaction, deferred handlers in their own
 - **`stdb-services`**: The `impl_services!` macro for per-domain service structs over `ReducerContext` (its proc-macro backend, `stdb-macros`, is re-exported)
 - **`stdb-decision`**: Jev and OpenAI Decisions API client: call it from a procedure, or queue requests from a reducer
+- **`stdb-match`**: Lobbies, match lifecycle, turn deadlines and reconnect grace; reports every transition through `stdb-signal`
 
 Each crate is independent. Add only the ones your module needs.
 
@@ -52,8 +53,8 @@ cargo add stdb-error stdb-uuid stdb-validate
 ```
 
 All crates share one version and are released together. While the version is `0.x`, a minor bump may break the API, so
-depend on a matching minor (`"0.4"`) across crates. `stdb-inventory` and `stdb-match` have no real code yet and are
-excluded from the 0.4.0 release (`publish = false`).
+depend on a matching minor (`"0.4"`) across crates. `stdb-inventory` has no real code yet and is excluded from the
+release (`publish = false`).
 
 The release workflow publishes the crates in dependency order (`cargo publish --workspace` handles the ordering).
 
