@@ -1,10 +1,10 @@
-//! Proc-macro backend of `stdb-services`. Depend on `stdb-services` instead of this crate.
+//! Proc-macro backend of `stdb-services` and `stdb-signal`. Depend on those crates instead of this one.
 
 use proc_macro::TokenStream;
 use proc_macro2::{Ident, Span, TokenStream as TokenStream2, TokenTree};
 use quote::quote;
 use syn::{
-    Result, Token,
+    FnArg, ItemFn, Result, ReturnType, Token,
     ext::IdentExt,
     parse::{Parse, ParseStream},
     parse_macro_input,
@@ -88,6 +88,71 @@ pub fn impl_services_expand(input: TokenStream) -> TokenStream {
     .into()
 }
 
+fn check_route_signature(item: &ItemFn) -> Result<()> {
+    let sig = &item.sig;
+    if let Some(asyncness) = &sig.asyncness {
+        return Err(syn::Error::new_spanned(asyncness, "a signal route cannot be `async`"));
+    }
+    if !sig.generics.params.is_empty() || sig.generics.where_clause.is_some() {
+        return Err(syn::Error::new_spanned(&sig.generics, "a signal route cannot be generic"));
+    }
+    if let Some(variadic) = &sig.variadic {
+        return Err(syn::Error::new_spanned(variadic, "a signal route cannot be variadic"));
+    }
+    if let Some(receiver) = sig.inputs.iter().find_map(|arg| match arg {
+        FnArg::Receiver(receiver) => Some(receiver),
+        FnArg::Typed(_) => None,
+    }) {
+        return Err(syn::Error::new_spanned(
+            receiver,
+            "a signal route is a free function and cannot take `self`",
+        ));
+    }
+    if sig.inputs.len() != 2 {
+        return Err(syn::Error::new_spanned(
+            &sig.inputs,
+            "a signal route takes `(ctx: &ReducerContext, dispatch: &Dispatch<'_>)`",
+        ));
+    }
+    if matches!(sig.output, ReturnType::Default) {
+        return Err(syn::Error::new_spanned(sig, "a signal route must return `DbResult<()>`"));
+    }
+    Ok(())
+}
+
+fn expand_route(args: TokenStream2, item: ItemFn) -> Result<TokenStream2> {
+    if !args.is_empty() {
+        return Err(syn::Error::new_spanned(args, "`#[route]` takes no arguments"));
+    }
+    check_route_signature(&item)?;
+    let name = &item.sig.ident;
+
+    Ok(quote! {
+        #item
+
+        #[cfg(target_arch = "wasm32")]
+        #[unsafe(no_mangle)]
+        fn __stdb_signal_dispatch_v1(
+            ctx: &::stdb_signal::__private::ReducerContext,
+            dispatch: &::stdb_signal::Dispatch<'_>,
+        ) -> ::stdb_signal::__private::DbResult<()> {
+            #name(ctx, dispatch)
+        }
+
+        const _: ::stdb_signal::Route = #name;
+    })
+}
+
+/// Implementation of `stdb_signal::route`; see its documentation.
+#[doc(hidden)]
+#[proc_macro_attribute]
+pub fn route(args: TokenStream, item: TokenStream) -> TokenStream {
+    let item = parse_macro_input!(item as ItemFn);
+    expand_route(args.into(), item)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -101,8 +166,34 @@ mod tests {
         );
     }
 
+    fn route_error(args: TokenStream2, item: TokenStream2) -> Option<String> {
+        let item = syn::parse2::<ItemFn>(item).ok()?;
+        expand_route(args, item).err().map(|e| e.to_string())
+    }
+
     #[test]
-    fn plain_and_raw_identifiers_are_accepted() {
+    fn route_rejects_signatures_it_cannot_dispatch_to() {
+        let cases = [
+            (quote! { async fn r(a: &A, b: &B) -> R {} }, "cannot be `async`"),
+            (quote! { fn r<T>(a: &A, b: &B) -> R {} }, "cannot be generic"),
+            (quote! { fn r(&self, b: &B) -> R {} }, "cannot take `self`"),
+            (quote! { fn r(a: &A) -> R {} }, "takes `(ctx"),
+            (quote! { fn r(a: &A, b: &B) {} }, "must return `DbResult<()>`"),
+        ];
+        for (item, expected) in cases {
+            let err = route_error(TokenStream2::new(), item).unwrap_or_default();
+            assert!(err.contains(expected), "{err}");
+        }
+    }
+
+    #[test]
+    fn route_takes_no_arguments() {
+        let err = route_error(quote! { name = "x" }, quote! { fn r(a: &A, b: &B) -> R {} });
+        assert_eq!(err.as_deref(), Some("`#[route]` takes no arguments"));
+    }
+
+    #[test]
+    fn plain_and_identifiers_are_accepted() {
         assert!(check_plain("billing", Span::call_site()).is_ok());
         assert!(check_plain("r#type", Span::call_site()).is_ok());
     }

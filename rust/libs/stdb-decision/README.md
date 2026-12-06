@@ -100,8 +100,7 @@ The handler is a function in your `stdb-signal` route. It runs in its own transa
 from it rolls back its writes.
 
 ```rust
-stdb_signal::dispatcher!(route);
-
+#[stdb_signal::route]
 fn route(ctx: &ReducerContext, dispatch: &Dispatch<'_>) -> DbResult<()> {
     if let Some(done) = dispatch.emitted::<DecisionCompletedV1>() {
         return on_decision(ctx, done);
@@ -117,7 +116,7 @@ fn on_decision(ctx: &ReducerContext, done: &DecisionCompletedV1) -> DbResult<()>
 }
 ```
 
-- The feature is opt-in because it needs `stdb_signal::dispatcher!` in the module. Without that call, a module that
+- The feature is opt-in because it needs a `#[stdb_signal::route]` function in the module. Without one, a module that
   uses it fails to link (`undefined symbol: __stdb_signal_dispatch_v1`).
 - `request_decision` fails right away if the request is invalid or the provider has no token.
 - A provider or network failure is not lost: it is saved as `DecisionOutcomeV1::Failed` and the handler runs.

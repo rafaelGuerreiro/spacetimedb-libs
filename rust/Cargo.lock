@@ -794,6 +794,7 @@ dependencies = [
  "log",
  "spacetimedb",
  "stdb-error",
+ "stdb-macros",
  "stdb-validate",
 ]
 

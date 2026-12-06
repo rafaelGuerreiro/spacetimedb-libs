@@ -1,8 +1,8 @@
 //! In-module signal bus for SpacetimeDB.
 //!
 //! Any crate (the app or a plugin) defines its own signal types and emits them with
-//! [`SignalExt`]. The app wires every handler in one route function and registers it once with
-//! [`dispatcher!`]. A missing `dispatcher!` call is a link error, not a runtime surprise.
+//! [`SignalExt`]. The app wires every handler in one route function and marks it once with
+//! [`macro@route`]. A missing route is a link error, not a runtime surprise.
 //!
 //! - [`SignalExt::emit`] runs the route inside the current transaction. A handler error is
 //!   returned, so `?` rolls the reducer back.
@@ -74,40 +74,38 @@ impl SignalExt for ReducerContext {
     }
 }
 
-/// Registers the app's route. Call it exactly once, in the crate that builds the module.
+/// Registers the function below it as the app's route. Put it on exactly one function, in the crate that builds the
+/// module, the way `#[reducer]` marks a reducer.
 ///
-/// ```ignore
-/// stdb_signal::dispatcher!(route);
+/// The function must have the shape of [`Route`]: `fn(&ReducerContext, &Dispatch<'_>) -> DbResult<()>`. It cannot be
+/// `async`, generic or a method. Two routes, or none, in one module is a link error, not a runtime surprise.
 ///
+/// ```
+/// use spacetimedb::ReducerContext;
+/// use stdb_error::DbResult;
+/// use stdb_signal::Dispatch;
+///
+/// #[stdb_signal::route]
 /// fn route(ctx: &ReducerContext, dispatch: &Dispatch<'_>) -> DbResult<()> {
-///     if let Some(signal) = dispatch.emitted::<UserSignal>() {
-///         return on_user_signal(ctx, signal);
-///     }
-///     if let Some(signal) = dispatch.deferred::<CleanupSignal>()? {
-///         return on_cleanup(ctx, signal);
-///     }
+///     let _ = (ctx, dispatch);
 ///     Ok(())
 /// }
 /// ```
 ///
-/// Native builds (`cargo test`) have no module linker, so tests call [`set_native_route`].
-#[macro_export]
-macro_rules! dispatcher {
-    ($route:path) => {
-        #[cfg(target_arch = "wasm32")]
-        #[unsafe(no_mangle)]
-        fn __stdb_signal_dispatch_v1(
-            ctx: &$crate::__private::ReducerContext,
-            dispatch: &$crate::Dispatch<'_>,
-        ) -> $crate::__private::DbResult<()> {
-            $route(ctx, dispatch)
-        }
-
-        // Type-checks the route on native builds too, and keeps it from being dead code there.
-        #[cfg(not(target_arch = "wasm32"))]
-        const _: $crate::Route = $route;
-    };
-}
+/// A wrong signature is a compile error on the offending part:
+///
+/// ```compile_fail
+/// use spacetimedb::ReducerContext;
+/// use stdb_error::DbResult;
+///
+/// #[stdb_signal::route]
+/// fn route(ctx: &ReducerContext) -> DbResult<()> {
+///     Ok(())
+/// }
+/// ```
+///
+/// Native builds (`cargo test`) have no module linker, so tests call [`set_native_route`] with the function.
+pub use stdb_macros::route;
 
 #[doc(hidden)]
 pub mod __private {
