@@ -55,6 +55,21 @@ fn route(ctx: &ReducerContext, dispatch: &Dispatch<'_>) -> DbResult<()> {
   (`Dispatch::Deferred(job)` → `job.sender`).
 - Native tests: `#[stdb_signal::route]` only type-checks the function natively, so call `stdb_signal::set_native_route(Some(route))`.
 
+## Upgrading from 0.4
+
+`dispatcher!` was removed in 0.5.0: put `#[stdb_signal::route]` on the route function instead.
+
+```rust
+// Before (0.4)
+stdb_signal::dispatcher!(route);
+
+fn route(ctx: &ReducerContext, dispatch: &Dispatch<'_>) -> DbResult<()> { /* ... */ }
+
+// After (0.5)
+#[stdb_signal::route]
+fn route(ctx: &ReducerContext, dispatch: &Dispatch<'_>) -> DbResult<()> { /* ... */ }
+```
+
 ## Tables and reducers
 
 | Name | Kind | Purpose |

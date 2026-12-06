@@ -93,7 +93,10 @@ fn check_route_signature(item: &ItemFn) -> Result<()> {
     if let Some(asyncness) = &sig.asyncness {
         return Err(syn::Error::new_spanned(asyncness, "a signal route cannot be `async`"));
     }
-    if !sig.generics.params.is_empty() || sig.generics.where_clause.is_some() {
+    if let Some(where_clause) = &sig.generics.where_clause {
+        return Err(syn::Error::new_spanned(where_clause, "a signal route cannot be generic"));
+    }
+    if !sig.generics.params.is_empty() {
         return Err(syn::Error::new_spanned(&sig.generics, "a signal route cannot be generic"));
     }
     if let Some(variadic) = &sig.variadic {
@@ -109,8 +112,8 @@ fn check_route_signature(item: &ItemFn) -> Result<()> {
         ));
     }
     if sig.inputs.len() != 2 {
-        return Err(syn::Error::new_spanned(
-            &sig.inputs,
+        return Err(syn::Error::new(
+            sig.paren_token.span.join(),
             "a signal route takes `(ctx: &ReducerContext, dispatch: &Dispatch<'_>)`",
         ));
     }
@@ -126,6 +129,8 @@ fn expand_route(args: TokenStream2, item: ItemFn) -> Result<TokenStream2> {
     }
     check_route_signature(&item)?;
     let name = &item.sig.ident;
+    let ctx = Ident::new("ctx", Span::mixed_site());
+    let dispatch = Ident::new("dispatch", Span::mixed_site());
 
     Ok(quote! {
         #item
@@ -133,10 +138,10 @@ fn expand_route(args: TokenStream2, item: ItemFn) -> Result<TokenStream2> {
         #[cfg(target_arch = "wasm32")]
         #[unsafe(no_mangle)]
         fn __stdb_signal_dispatch_v1(
-            ctx: &::stdb_signal::__private::ReducerContext,
-            dispatch: &::stdb_signal::Dispatch<'_>,
+            #ctx: &::stdb_signal::__private::ReducerContext,
+            #dispatch: &::stdb_signal::Dispatch<'_>,
         ) -> ::stdb_signal::__private::DbResult<()> {
-            #name(ctx, dispatch)
+            #name(#ctx, #dispatch)
         }
 
         const _: ::stdb_signal::Route = #name;
@@ -176,6 +181,7 @@ mod tests {
         let cases = [
             (quote! { async fn r(a: &A, b: &B) -> R {} }, "cannot be `async`"),
             (quote! { fn r<T>(a: &A, b: &B) -> R {} }, "cannot be generic"),
+            (quote! { fn r(a: &A, b: &B) -> R where A: X {} }, "cannot be generic"),
             (quote! { fn r(&self, b: &B) -> R {} }, "cannot take `self`"),
             (quote! { fn r(a: &A) -> R {} }, "takes `(ctx"),
             (quote! { fn r(a: &A, b: &B) {} }, "must return `DbResult<()>`"),

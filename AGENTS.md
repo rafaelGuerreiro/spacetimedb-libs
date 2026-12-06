@@ -6,7 +6,8 @@
 system, and a module adds only the crates it needs.
 
 - `rust/` is a Cargo workspace. Every crate lives in `rust/libs/<crate>`.
-- Crates: `stdb-error`, `stdb-uuid`, `stdb-validate`, `stdb-dice`, `stdb-duration`, `stdb-signal`, `stdb-decision`.
+- Crates: `stdb-error`, `stdb-uuid`, `stdb-validate`, `stdb-dice`, `stdb-duration`, `stdb-signal`, `stdb-decision`,
+  `stdb-macros` (proc-macro backend, never depended on directly) and `stdb-services`.
   `stdb-match` and `stdb-inventory` are placeholders.
 - All crates share one version from `[workspace.package]` in `rust/Cargo.toml`.
 - `rust/examples/` holds runnable example modules, also workspace members and never published. Each one uses the
@@ -61,6 +62,9 @@ Run fmt, clippy, the tests and the wasm check after every change. Never run `car
 - Validation logic lives in `stdb-validate`. Validate input with the builder (`ctx.validate().string().name("x")...`), and
   use `ValidationError` for failures it has no rule for, with the field name in the message.
 - Cross-crate reactions go through `stdb-signal`, not direct calls between plugin crates.
+- A macro that a module puts on its own item is an attribute proc-macro in `stdb-macros`, re-exported (`#[doc(inline)]`) by
+  the crate that owns the runtime, like `#[stdb_signal::route]`. Each one has unit tests for its diagnostics and a
+  `compile_fail` doctest.
 - Use `spacetimedb` features when they exist (for example `spacetimedb::Uuid`, `ctx.new_uuid_v7()`) instead of
   writing your own.
 

@@ -96,6 +96,8 @@ fn open_ticket(ctx: &ReducerContext, text: String) -> DbResult<()> {
 }
 ```
 
+`dispatcher!` was removed in 0.5.0: put `#[stdb_signal::route]` on the route function instead.
+
 The handler is a function in your `stdb-signal` route. It runs in its own transaction, like a reducer. An `Err`
 from it rolls back its writes.
 

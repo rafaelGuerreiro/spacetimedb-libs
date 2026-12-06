@@ -78,7 +78,12 @@ impl SignalExt for ReducerContext {
 /// module, the way `#[reducer]` marks a reducer.
 ///
 /// The function must have the shape of [`Route`]: `fn(&ReducerContext, &Dispatch<'_>) -> DbResult<()>`. It cannot be
-/// `async`, generic or a method. Two routes, or none, in one module is a link error, not a runtime surprise.
+/// `async`, generic or a method. No route is a link error, not a runtime surprise.
+///
+/// The expansion names `::stdb_signal`, so depend on the crate under its own name.
+///
+/// Two routes in one module are rejected when compiling for wasm (they define the same dispatch symbol), while native
+/// builds accept both and only use the one registered with [`set_native_route`].
 ///
 /// ```
 /// use spacetimedb::ReducerContext;
@@ -105,6 +110,7 @@ impl SignalExt for ReducerContext {
 /// ```
 ///
 /// Native builds (`cargo test`) have no module linker, so tests call [`set_native_route`] with the function.
+#[doc(inline)]
 pub use stdb_macros::route;
 
 #[doc(hidden)]
