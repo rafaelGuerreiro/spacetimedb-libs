@@ -53,7 +53,7 @@ The invalid-format message never shows the pattern or the value. The error strin
 
 ## Regex
 
-Enable the `regex` feature (`stdb-validate = { version = "0.4", features = ["regex"] }`). A `Pattern` compiles once, on
+Enable the `regex` feature (`stdb-validate = { version = "0.5", features = ["regex"] }`). A `Pattern` compiles once, on
 first use. An invalid pattern fails with E500, never a panic. Call `Pattern::check()` on each static in a unit test so a
 broken pattern fails in CI.
 

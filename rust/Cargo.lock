@@ -214,7 +214,7 @@ dependencies = [
 
 [[package]]
 name = "example-decision-procedure"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "spacetimedb",
  "stdb-decision",
@@ -224,7 +224,7 @@ dependencies = [
 
 [[package]]
 name = "example-decision-queue"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "spacetimedb",
  "stdb-decision",
@@ -612,9 +612,9 @@ checksum = "d0d5d4b1981b8bbbb7aed204cae5726d683d5d6ac7e74ec54122ea28f315e7c8"
 
 [[package]]
 name = "spacetimedb"
-version = "2.14.1"
+version = "2.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "363225ebcd282b4f053e1b35f25efcdc0098f72f4797d4f6244c694efe5fb1bb"
+checksum = "f682349e78980ce844a6ce50d459eac4e26872311d71778f7a72cdbe535e461a"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -633,9 +633,9 @@ dependencies = [
 
 [[package]]
 name = "spacetimedb-bindings-macro"
-version = "2.14.1"
+version = "2.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "12687a386f7994d79a66b5e483335ffa3a4d4b4793ad29dbd640e09113c6b188"
+checksum = "1cb9e0039298bdb2df5a48a4e47c82ef89027506ef00e5b06a128129fb4fa639"
 dependencies = [
  "heck 0.4.1",
  "humantime",
@@ -646,18 +646,18 @@ dependencies = [
 
 [[package]]
 name = "spacetimedb-bindings-sys"
-version = "2.14.1"
+version = "2.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "538c56d95d0680c7949b6178c150a147b402e524dba002a4c5878bcbdab6593c"
+checksum = "33d2fbcb842244b82da61c1bf16b54dae4541f374365e0eaab6ce464a7b10d05"
 dependencies = [
  "spacetimedb-primitives",
 ]
 
 [[package]]
 name = "spacetimedb-lib"
-version = "2.14.1"
+version = "2.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "27a93d373e9ef92522710e3561ff086e5f131eaff6cfefdbaedc50edd995e37f"
+checksum = "073b5c7100d300ebae16210cf016db5e2dbbba01a269eebbb6468718f25db2f0"
 dependencies = [
  "anyhow",
  "blake3",
@@ -670,9 +670,9 @@ dependencies = [
 
 [[package]]
 name = "spacetimedb-primitives"
-version = "2.14.1"
+version = "2.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "30fbe531644ecd99178b4f883f5c900fd1111de7bef0c011212ba695d0034188"
+checksum = "58dfad7307a1589d893549fbf5d12b8db551ed10d6e1aba44c33a3a26011fb7a"
 dependencies = [
  "bitflags",
  "either",
@@ -683,18 +683,18 @@ dependencies = [
 
 [[package]]
 name = "spacetimedb-query-builder"
-version = "2.14.1"
+version = "2.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4172f0a4933a0f2a2d9d1f36c254d68fe63deb30977a40e834b127243e4853a1"
+checksum = "c49e75404c713f5b5274ad993d18c3ad2f32f46d6831bbc90265f2b649ac54ad"
 dependencies = [
  "spacetimedb-lib",
 ]
 
 [[package]]
 name = "spacetimedb-sats"
-version = "2.14.1"
+version = "2.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e4349a1a13001049c2f809f9518f3da7347608fc8f46e77f651bea8eb1699bd2"
+checksum = "dbc947ed357ccd2ed7a4c34a69af40fb4c6fd208309d233c92c612cf586b7ffe"
 dependencies = [
  "anyhow",
  "arrayvec",
@@ -720,7 +720,7 @@ dependencies = [
 
 [[package]]
 name = "stdb-decision"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "log",
  "serde",
@@ -733,28 +733,28 @@ dependencies = [
 
 [[package]]
 name = "stdb-dice"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "spacetimedb",
 ]
 
 [[package]]
 name = "stdb-duration"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "spacetimedb",
 ]
 
 [[package]]
 name = "stdb-error"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "stdb-inventory"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "log",
  "spacetimedb",
@@ -763,7 +763,7 @@ dependencies = [
 
 [[package]]
 name = "stdb-macros"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -772,7 +772,7 @@ dependencies = [
 
 [[package]]
 name = "stdb-match"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "log",
  "spacetimedb",
@@ -781,7 +781,7 @@ dependencies = [
 
 [[package]]
 name = "stdb-services"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "spacetimedb",
  "stdb-macros",
@@ -789,7 +789,7 @@ dependencies = [
 
 [[package]]
 name = "stdb-signal"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "log",
  "spacetimedb",
@@ -799,7 +799,7 @@ dependencies = [
 
 [[package]]
 name = "stdb-uuid"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "spacetimedb",
  "stdb-error",
@@ -807,7 +807,7 @@ dependencies = [
 
 [[package]]
 name = "stdb-validate"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "regex",
  "spacetimedb",
