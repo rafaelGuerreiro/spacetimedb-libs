@@ -1,8 +1,7 @@
 [package]
 name = "stdb-inventory"
-description = "Core utilities and common functionality for SpacetimeDB-based game development."
+description = "Fungible holdings for SpacetimeDB modules: award, all-or-nothing spend, atomic exchange and one-time grants."
 readme = "README.md"
-publish = false
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,10 +10,14 @@ repository.workspace = true
 authors.workspace = true
 license.workspace = true
 
+keywords = ["spacetimedb", "inventory", "items", "currency"]
+categories = ["game-development"]
+
 [dependencies]
+stdb-error.workspace = true
+stdb-validate.workspace = true
 spacetimedb.workspace = true
 log.workspace = true
-thiserror.workspace = true
 
 [lints]
 workspace = true

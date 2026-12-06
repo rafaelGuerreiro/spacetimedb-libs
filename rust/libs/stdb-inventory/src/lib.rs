@@ -1,6 +1,211 @@
-//! Placeholder for the inventory system.
+//! Fungible holdings per owner for SpacetimeDB modules: award, all-or-nothing spend, atomic exchange and one-time grants.
+//!
+//! The app describes its items by implementing [`ItemKind`], writes its own reducers, does its own authorization, and
+//! calls [`InventoryExt::inventory`] on the `ReducerContext`. Every write is planned on an in-memory copy of the
+//! holdings first, so a failed spend or exchange writes nothing.
+//!
+//! ```ignore
+//! #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+//! enum Item { Gold, FreeGem, PaidGem }
+//!
+//! impl ItemKind for Item {
+//!     fn key(self) -> &'static str { /* "gold", "gem_free", "gem_paid" */ }
+//!     fn from_key(key: &str) -> Option<Self> { /* the inverse */ }
+//!     fn spend_group(self) -> &'static [Self] {
+//!         match self {
+//!             Item::PaidGem => &[Item::FreeGem, Item::PaidGem],
+//!             _ => &[],
+//!         }
+//!     }
+//! }
+//!
+//! ctx.inventory::<Item>().exchange(owner, &[(Item::PaidGem, 10)], &[(Item::Gold, 500)])?;
+//! ```
 
-// TODO wallet, inventory, items, etc...
+mod key;
+mod plan;
+mod store;
 
-/// Empty until the system exists.
-pub mod prelude {}
+use spacetimedb::{Identity, ReducerContext, Table};
+use stdb_error::{DbResult, ResultExt};
+
+pub use store::{
+    StdbInventoryGrantV1, StdbInventoryHoldingV1, stdb_inventory_grant_v1, stdb_inventory_holding_v1,
+    vw_stdb_inventory_holding_v1,
+};
+
+/// An app's item type. The crate stores the stable [`key`](ItemKind::key), never the Rust value, so reordering or
+/// adding kinds never corrupts stored rows.
+pub trait ItemKind: Copy + Eq + std::fmt::Debug + 'static {
+    /// Stable stored key, 1 to 64 characters without control characters. Never reuse one for a different item.
+    fn key(self) -> &'static str;
+
+    /// The kind stored under `key`, or `None` for a key the app retired.
+    fn from_key(key: &str) -> Option<Self>;
+
+    /// Ordered kinds that pay for this one, for example a free and a paid variant of one currency. Empty means only
+    /// itself. Spending drains the group in order, and [`Inventory::balance`] sums it.
+    fn spend_group(self) -> &'static [Self] {
+        &[]
+    }
+}
+
+/// Holdings access on the reducer context.
+pub trait InventoryExt {
+    /// Holdings of the item type `K`.
+    fn inventory<K: ItemKind>(&self) -> Inventory<'_, K>;
+}
+
+impl InventoryExt for ReducerContext {
+    fn inventory<K: ItemKind>(&self) -> Inventory<'_, K> {
+        Inventory {
+            ctx: self,
+            kinds: std::marker::PhantomData,
+        }
+    }
+}
+
+fn known_holdings<K: ItemKind>(rows: impl Iterator<Item = (String, u64)>, owner: Identity) -> Vec<(K, u64)> {
+    rows.filter_map(|(key, amount)| {
+        let kind = K::from_key(&key);
+        if kind.is_none() {
+            log::warn!("skipping unknown item kind '{key}' held by {owner}");
+        }
+        kind.map(|kind| (kind, amount))
+    })
+    .collect()
+}
+
+/// Reads and writes holdings in the caller's transaction.
+pub struct Inventory<'a, K> {
+    ctx: &'a ReducerContext,
+    kinds: std::marker::PhantomData<K>,
+}
+
+impl<K: ItemKind> Inventory<'_, K> {
+    /// What the owner holds of `kind`, summed over its spend group. Saturates at `u64::MAX`.
+    pub fn balance(&self, owner: Identity, kind: K) -> DbResult<u64> {
+        let group = plan::touched(&[(kind, 1)], &[]);
+        let total: u128 = self
+            .read_amounts(owner, &group)
+            .iter()
+            .map(|&(_, amount)| u128::from(amount))
+            .sum();
+        Ok(u64::try_from(total).unwrap_or(u64::MAX))
+    }
+
+    /// Everything the owner holds. A stored key the app no longer knows is skipped and logged as a warning.
+    pub fn holdings(&self, owner: Identity) -> DbResult<Vec<(K, u64)>> {
+        let rows = self.ctx.db.stdb_inventory_holding_v1().owner().filter(owner);
+        Ok(known_holdings(rows.map(|row| (row.kind, row.amount)), owner))
+    }
+
+    /// Adds every line. A line that would pass `u64::MAX` fails with a conflict and nothing is written.
+    pub fn award(&self, owner: Identity, gains: &[(K, u64)]) -> DbResult<()> {
+        self.exchange(owner, &[], gains)
+    }
+
+    /// Takes every line or nothing. Not holding enough fails with a conflict that names the kind.
+    pub fn spend(&self, owner: Identity, costs: &[(K, u64)]) -> DbResult<()> {
+        self.exchange(owner, costs, &[])
+    }
+
+    /// Takes the costs line by line and then adds the gains, in one step. A kind that is both a cost and a gain nets out.
+    /// The app decides prices and contents, and can log what changed from its own arguments.
+    pub fn exchange(&self, owner: Identity, costs: &[(K, u64)], gains: &[(K, u64)]) -> DbResult<()> {
+        let kinds = plan::touched(costs, gains);
+        let current = self.read_amounts(owner, &kinds);
+        let changes = plan::plan(&current, costs, gains)?;
+        self.write(owner, &changes)
+    }
+
+    /// Applies the gains once per owner and grant key, for example `daily:2026-12-06`. Returns `false`, writing
+    /// nothing, when the grant already happened. Map that to a conflict if your reducer should fail.
+    pub fn grant_once(&self, owner: Identity, grant_key: &str, gains: &[(K, u64)]) -> DbResult<bool> {
+        key::validate_key("grant_key", grant_key)?;
+        let ledger_key = key::encode(owner, grant_key);
+        if self.ctx.db.stdb_inventory_grant_v1().grant_key().find(&ledger_key).is_some() {
+            return Ok(false);
+        }
+
+        self.award(owner, gains)?;
+        self.ctx
+            .db
+            .stdb_inventory_grant_v1()
+            .try_insert(StdbInventoryGrantV1 {
+                grant_key: ledger_key,
+                owner,
+                key: grant_key.to_string(),
+                granted_at: self.ctx.timestamp,
+            })
+            .map_internal_ctx(format!("failed to record grant '{grant_key}'"))?;
+        Ok(true)
+    }
+
+    fn read_amounts(&self, owner: Identity, kinds: &[K]) -> Vec<(K, u64)> {
+        kinds
+            .iter()
+            .filter_map(|&kind| {
+                let row = self
+                    .ctx
+                    .db
+                    .stdb_inventory_holding_v1()
+                    .holding_key()
+                    .find(key::encode(owner, kind.key()))?;
+                Some((kind, row.amount))
+            })
+            .collect()
+    }
+
+    fn write(&self, owner: Identity, changes: &[(K, u64)]) -> DbResult<()> {
+        let table = self.ctx.db.stdb_inventory_holding_v1();
+        for &(kind, amount) in changes {
+            let holding_key = key::encode(owner, kind.key());
+            if amount == 0 {
+                table.holding_key().delete(&holding_key);
+                continue;
+            }
+
+            let row = StdbInventoryHoldingV1 {
+                holding_key,
+                owner,
+                kind: kind.key().to_string(),
+                amount,
+                updated_at: self.ctx.timestamp,
+            };
+            if table.holding_key().find(&row.holding_key).is_some() {
+                table.holding_key().update(row);
+                continue;
+            }
+            table
+                .try_insert(row)
+                .map_internal_ctx(format!("failed to save '{}'", kind.key()))?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct Gold;
+
+    impl ItemKind for Gold {
+        fn key(self) -> &'static str {
+            "gold"
+        }
+
+        fn from_key(key: &str) -> Option<Self> {
+            (key == "gold").then_some(Gold)
+        }
+    }
+
+    #[test]
+    fn an_unknown_stored_key_is_skipped() {
+        let rows = vec![("retired".to_string(), 3), ("gold".to_string(), 5)];
+        let held = known_holdings::<Gold>(rows.into_iter(), Identity::from_byte_array([1; 32]));
+        assert_eq!(held, vec![(Gold, 5)]);
+    }
+}

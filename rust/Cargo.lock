@@ -758,7 +758,8 @@ version = "0.4.0"
 dependencies = [
  "log",
  "spacetimedb",
- "thiserror 2.0.21",
+ "stdb-error",
+ "stdb-validate",
 ]
 
 [[package]]

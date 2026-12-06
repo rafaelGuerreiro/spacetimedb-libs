@@ -52,8 +52,8 @@ cargo add stdb-error stdb-uuid stdb-validate
 ```
 
 All crates share one version and are released together. While the version is `0.x`, a minor bump may break the API, so
-depend on a matching minor (`"0.4"`) across crates. `stdb-inventory` and `stdb-match` have no real code yet and are
-excluded from the 0.4.0 release (`publish = false`).
+depend on a matching minor (`"0.4"`) across crates. `stdb-match` has no real code yet and is excluded from
+the release (`publish = false`).
 
 The release workflow publishes the crates in dependency order (`cargo publish --workspace` handles the ordering).
 
