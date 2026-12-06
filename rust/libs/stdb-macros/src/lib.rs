@@ -192,6 +192,27 @@ mod tests {
         }
     }
 
+    fn route_error_columns(source: &str) -> Option<(usize, usize)> {
+        let item = syn::parse_str::<ItemFn>(source).ok()?;
+        let err = expand_route(TokenStream2::new(), item).err()?;
+        let span = err.span();
+        Some((span.start().column, span.end().column))
+    }
+
+    #[test]
+    fn a_wrong_parameter_count_points_at_the_parameter_list() {
+        let source = "fn r() -> R {}";
+        let start = source.find('(').unwrap();
+        assert_eq!(route_error_columns(source), Some((start, start + "()".len())));
+    }
+
+    #[test]
+    fn a_where_clause_points_at_the_where_clause() {
+        let source = "fn r(a: &A, b: &B) -> R where A: X {}";
+        let start = source.find("where").unwrap();
+        assert_eq!(route_error_columns(source), Some((start, start + "where A: X".len())));
+    }
+
     #[test]
     fn route_takes_no_arguments() {
         let err = route_error(quote! { name = "x" }, quote! { fn r(a: &A, b: &B) -> R {} });

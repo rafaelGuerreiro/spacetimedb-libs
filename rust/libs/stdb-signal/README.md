@@ -59,13 +59,17 @@ fn route(ctx: &ReducerContext, dispatch: &Dispatch<'_>) -> DbResult<()> {
 
 `dispatcher!` was removed in 0.5.0: put `#[stdb_signal::route]` on the route function instead.
 
+Before (0.4):
+
 ```rust
-// Before (0.4)
 stdb_signal::dispatcher!(route);
 
 fn route(ctx: &ReducerContext, dispatch: &Dispatch<'_>) -> DbResult<()> { /* ... */ }
+```
 
-// After (0.5)
+After (0.5):
+
+```rust
 #[stdb_signal::route]
 fn route(ctx: &ReducerContext, dispatch: &Dispatch<'_>) -> DbResult<()> { /* ... */ }
 ```
