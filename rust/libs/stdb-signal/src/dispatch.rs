@@ -44,7 +44,6 @@ impl Dispatch<'_> {
 #[cfg(target_arch = "wasm32")]
 #[expect(unsafe_code, reason = "links to the symbol that #[route] defines in the app crate")]
 unsafe extern "Rust" {
-    // Defined by `#[route]` in the app crate. The `_v1` suffix changes when this signature does.
     fn __stdb_signal_dispatch_v1(ctx: &ReducerContext, dispatch: &Dispatch<'_>) -> DbResult<()>;
 }
 

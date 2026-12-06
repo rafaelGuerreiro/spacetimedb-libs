@@ -193,7 +193,7 @@ mod tests {
     }
 
     #[test]
-    fn plain_and_identifiers_are_accepted() {
+    fn plain_and_raw_identifiers_are_accepted() {
         assert!(check_plain("billing", Span::call_site()).is_ok());
         assert!(check_plain("r#type", Span::call_site()).is_ok());
     }
