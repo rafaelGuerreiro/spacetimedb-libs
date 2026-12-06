@@ -6,8 +6,9 @@
 system, and a module adds only the crates it needs.
 
 - `rust/` is a Cargo workspace. Every crate lives in `rust/libs/<crate>`.
-- Crates: `stdb-error`, `stdb-uuid`, `stdb-validate`, `stdb-dice`, `stdb-duration`, `stdb-signal`, `stdb-decision`.
-  `stdb-match` and `stdb-inventory` are placeholders.
+- Crates: `stdb-error`, `stdb-uuid`, `stdb-validate`, `stdb-dice`, `stdb-duration`, `stdb-signal`, `stdb-services`,
+  `stdb-macros` (the proc-macro backend of `stdb-services`, re-exported by it) and `stdb-decision`.
+  `stdb-inventory` and `stdb-match` are placeholders with no real code yet, and are not published (`publish = false`).
 - All crates share one version from `[workspace.package]` in `rust/Cargo.toml`.
 - `rust/examples/` holds runnable example modules, also workspace members and never published. Each one uses the
   crates the way a module should. Keep them building and tested, and update them when a crate's API changes.

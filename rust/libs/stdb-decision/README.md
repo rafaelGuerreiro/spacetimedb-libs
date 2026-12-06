@@ -5,9 +5,9 @@ answer shape, and get probabilities back. Both providers use the same request an
 
 ```toml
 [dependencies]
-stdb-decision = "0.2.0"
+stdb-decision = "0.5.0"
 # or, for the table-backed workflow:
-# stdb-decision = { version = "0.2.0", features = ["queue"] }
+# stdb-decision = { version = "0.5.0", features = ["queue"] }
 ```
 
 ## Question types
@@ -148,7 +148,7 @@ ctx.request_decision_with_retry(triage_request(text), &ticket_id.to_string(), re
 
 All tables are private and the crate has no views. Requests and results can hold text that your module built from
 data a client must not see, so expose what clients need through your own view (see the
-[queue example](https://github.com/rafaelGuerreiro/spacetimedb-libs/blob/v0.3.0/rust/examples/decision-queue/src/lib.rs)).
+[queue example](https://github.com/rafaelGuerreiro/spacetimedb-libs/blob/v0.5.0/rust/examples/decision-queue/src/lib.rs)).
 
 | Name | Kind | Feature | Purpose |
 |---|---|---|---|
