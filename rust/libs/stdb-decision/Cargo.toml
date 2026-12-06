@@ -14,7 +14,7 @@ categories = ["api-bindings", "game-development"]
 
 [features]
 # Table-backed workflow: queue requests from a reducer, get the answer in a signal handler.
-# Needs `stdb_signal::dispatcher!` in the module, so it is opt-in.
+# Needs a `#[stdb_signal::route]` function in the module, so it is opt-in.
 queue = ["dep:stdb-signal"]
 
 [dependencies]

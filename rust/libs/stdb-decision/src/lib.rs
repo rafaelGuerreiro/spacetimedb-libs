@@ -15,7 +15,7 @@
 //!    reducer. A scheduled procedure makes the call, saves a [`StdbDecisionResultV1`] row and emits
 //!    [`DecisionCompletedV1`] through `stdb-signal`. Your route handles it. With
 //!    [`DecisionQueueExt::request_decision_with_retry`], a try that fails in a way that can pass is
-//!    repeated. This workflow needs `stdb_signal::dispatcher!` in the module, which is why it is opt-in.
+//!    repeated. This workflow needs a `#[stdb_signal::route]` function in the module, which is why it is opt-in.
 //!
 //! All tables are private and the crate has no views: requests and results can hold text that your
 //! module built from data a client must not see. Expose what clients need through your own view.

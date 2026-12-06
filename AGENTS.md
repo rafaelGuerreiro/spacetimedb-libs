@@ -5,9 +5,12 @@
 `spacetimedb-libs` is a set of small, plug-and-play Rust crates for SpacetimeDB 2.x modules. Each crate implements one
 system, and a module adds only the crates it needs.
 
-- `rust/` is a Cargo workspace. Every crate lives in `rust/libs/<crate>`.
+- `rust/` is a Cargo workspace. Every library crate lives in `rust/libs/<crate>`.
 - Crates: `stdb-error`, `stdb-uuid`, `stdb-validate`, `stdb-dice`, `stdb-duration`, `stdb-signal`, `stdb-decision`,
-  `stdb-match`. `stdb-inventory` is a placeholder.
+  `stdb-match`, `stdb-macros` (proc-macro backend, never depended on directly) and `stdb-services`.
+  `stdb-inventory` is a placeholder.
+- `rust/tests/` holds compile-only check crates (`publish = false`) for macro expansions that exist only on wasm. The wasm
+  check builds them. No runtime or integration tests go there.
 - All crates share one version from `[workspace.package]` in `rust/Cargo.toml`.
 - `rust/examples/` holds runnable example modules, also workspace members and never published. Each one uses the
   crates the way a module should. Keep them building and tested, and update them when a crate's API changes.
@@ -21,7 +24,7 @@ cargo +nightly fmt                                        # format (rustfmt.toml
 cargo test --workspace --all-features                     # native unit tests (all-features covers opt-in features)
 cargo check --workspace --all-features --target wasm32-unknown-unknown  # the target SpacetimeDB modules build for
 cargo clippy --workspace --all-targets --all-features -- -D warnings
-cargo package --workspace --no-verify --allow-dirty       # packaging dry run
+cargo package --workspace --no-verify --allow-dirty --exclude test-signal-route-compat  # packaging dry run
 ```
 
 Run fmt, clippy, the tests and the wasm check after every change. Never run `cargo publish`.
@@ -61,6 +64,9 @@ Run fmt, clippy, the tests and the wasm check after every change. Never run `car
 - Validation logic lives in `stdb-validate`. Validate input with the builder (`ctx.validate().string().name("x")...`), and
   use `ValidationError` for failures it has no rule for, with the field name in the message.
 - Cross-crate reactions go through `stdb-signal`, not direct calls between plugin crates.
+- A macro that a module puts on its own item is an attribute proc-macro in `stdb-macros`, re-exported (`#[doc(inline)]`) by
+  the crate that owns the runtime, like `#[stdb_signal::route]`. Each one has unit tests for its diagnostics and a
+  `compile_fail` doctest.
 - Use `spacetimedb` features when they exist (for example `spacetimedb::Uuid`, `ctx.new_uuid_v7()`) instead of
   writing your own.
 

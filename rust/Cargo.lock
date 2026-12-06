@@ -796,6 +796,7 @@ dependencies = [
  "log",
  "spacetimedb",
  "stdb-error",
+ "stdb-macros",
  "stdb-validate",
 ]
 
@@ -837,6 +838,13 @@ dependencies = [
  "proc-macro2",
  "quote",
  "unicode-ident",
+]
+
+[[package]]
+name = "test-signal-route-compat"
+version = "0.4.0"
+dependencies = [
+ "stdb-signal",
 ]
 
 [[package]]

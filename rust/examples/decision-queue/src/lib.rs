@@ -31,8 +31,6 @@ const TRIAGE_RETRY: DecisionRetryV1 = DecisionRetryV1 {
     delay_millis: 5_000,
 };
 
-stdb_signal::dispatcher!(route);
-
 /// Whoever publishes the module can register API keys.
 #[table(accessor = admin_v1, name = "admin_v1", private)]
 pub struct AdminV1 {
@@ -118,6 +116,7 @@ pub fn open_ticket(ctx: &ReducerContext, provider: DecisionProviderV1, text: Str
 }
 
 /// The one route of the module. `stdb-decision` emits `DecisionCompletedV1` into it.
+#[stdb_signal::route]
 fn route(ctx: &ReducerContext, dispatch: &Dispatch<'_>) -> DbResult<()> {
     if let Some(done) = dispatch.emitted::<DecisionCompletedV1>() {
         return on_decision_completed(ctx, done);

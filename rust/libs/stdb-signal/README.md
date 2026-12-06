@@ -37,8 +37,7 @@ ctx.defer(PruneEmptySlots { owner })?;
 ```rust
 use stdb_signal::Dispatch;
 
-stdb_signal::dispatcher!(route);
-
+#[stdb_signal::route]
 fn route(ctx: &ReducerContext, dispatch: &Dispatch<'_>) -> DbResult<()> {
     if let Some(signal) = dispatch.emitted::<InventorySignal>() {
         return on_inventory(ctx, signal);
@@ -51,10 +50,29 @@ fn route(ctx: &ReducerContext, dispatch: &Dispatch<'_>) -> DbResult<()> {
 }
 ```
 
-- If no crate in the module calls `dispatcher!`, the module fails to link (`undefined symbol: __stdb_signal_dispatch_v1`).
+- If no function in the module has `#[stdb_signal::route]`, the module fails to link (`undefined symbol: __stdb_signal_dispatch_v1`).
 - In a deferred handler, `ctx.sender()` is the module. The original sender is on the job row
   (`Dispatch::Deferred(job)` → `job.sender`).
-- Native tests: `dispatcher!` only takes effect in wasm, so call `stdb_signal::set_native_route(Some(route))`.
+- Native tests: `#[stdb_signal::route]` only type-checks the function natively, so call `stdb_signal::set_native_route(Some(route))`.
+
+## Upgrading from 0.4
+
+`dispatcher!` was removed in 0.5.0: put `#[stdb_signal::route]` on the route function instead.
+
+Before (0.4):
+
+```rust
+stdb_signal::dispatcher!(route);
+
+fn route(ctx: &ReducerContext, dispatch: &Dispatch<'_>) -> DbResult<()> { /* ... */ }
+```
+
+After (0.5):
+
+```rust
+#[stdb_signal::route]
+fn route(ctx: &ReducerContext, dispatch: &Dispatch<'_>) -> DbResult<()> { /* ... */ }
+```
 
 ## Tables and reducers
 
