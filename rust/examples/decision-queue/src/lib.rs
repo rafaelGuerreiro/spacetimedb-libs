@@ -42,7 +42,7 @@ pub struct Env {
 }
 
 /// A key that one user registered for themselves. Private, with no view, so no client can read it back.
-#[table(accessor = user_api_key_v1, name = "user_api_key_v1", private)]
+#[table(accessor = user_api_key_v1, name = "user_api_key_v1", private, cache_policy = required_on_disk)]
 pub struct UserApiKeyV1 {
     #[primary_key]
     #[auto_inc]
@@ -127,7 +127,7 @@ pub enum TicketStatusV1 {
     Failed(String),
 }
 
-#[table(accessor = ticket_v1, name = "ticket_v1", private)]
+#[table(accessor = ticket_v1, name = "ticket_v1", private, cache_policy = required_on_disk)]
 pub struct TicketV1 {
     #[primary_key]
     #[auto_inc]

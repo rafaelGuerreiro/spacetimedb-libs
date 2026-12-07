@@ -75,7 +75,12 @@ mod table {
 
     /// A request that has no outcome yet. The row stays until the result is saved, so a try that dies
     /// half-way can be picked up again.
-    #[table(accessor = stdb_decision_request_v1, name = "stdb_decision_request_v1", private)]
+    #[table(
+        accessor = stdb_decision_request_v1,
+        name = "stdb_decision_request_v1",
+        private,
+        cache_policy = required_on_disk
+    )]
     #[derive(Debug)]
     pub struct StdbDecisionRequestV1 {
         /// Id handed back by the queue call.
@@ -105,6 +110,7 @@ mod table {
         accessor = stdb_decision_attempt_v1,
         name = "stdb_decision_attempt_v1",
         private,
+        cache_policy = required_on_disk,
         scheduled(stdb_decision_attempt_run_v1)
     )]
     #[derive(Debug)]
@@ -120,7 +126,7 @@ mod table {
     }
 
     /// The outcome of one request. Delete the row once your handler has used it.
-    #[table(accessor = stdb_decision_result_v1, name = "stdb_decision_result_v1", private)]
+    #[table(accessor = stdb_decision_result_v1, name = "stdb_decision_result_v1", private, cache_policy = required_on_disk)]
     #[derive(Debug)]
     pub struct StdbDecisionResultV1 {
         /// Id of the request that produced this result.
