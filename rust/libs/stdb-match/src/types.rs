@@ -64,9 +64,11 @@ pub enum SeatOrder {
 /// Final results given to `finish`.
 #[derive(Debug, Clone, Copy)]
 pub enum Ranking<'a> {
-    /// Scores, high first. Ties share a placement and players who left rank after the others.
+    /// Scores, high first. Ties share a placement. Players still in the match rank first, then the ones who left, and
+    /// players left out tie after the listed ones of their group.
     Scores(&'a [(ParticipantId, i64)]),
-    /// Placements decided by the app, 1 is the winner.
+    /// Placements decided by the app, 1 is the best. They are made dense and ordered like [`Ranking::Scores`]: players
+    /// still in the match rank first.
     Placements(&'a [(ParticipantId, u16)]),
 }
 
@@ -167,7 +169,7 @@ pub struct TurnChangeV1 {
 /// How a match ended, inside a [`MatchChangeV1`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MatchEndV1 {
-    /// True when it ended with no results.
+    /// True when it ended with no results, or when the last player left a lobby and the match was deleted.
     pub aborted: bool,
 }
 

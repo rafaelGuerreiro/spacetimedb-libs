@@ -81,7 +81,8 @@ impl MatchService<'_> {
         Ok(row.match_id)
     }
 
-    /// Leaves a lobby or an in-progress match. The last player to leave a lobby deletes it.
+    /// Leaves a lobby or an in-progress match. The last player to leave a lobby deletes it and the event ends with an
+    /// aborted [`MatchChangeV1::Ended`].
     pub fn leave(&self, player: spacetimedb::Identity) -> DbResult<LeaveOutcome> {
         let mut session = self.active_session(player)?;
         let effects = core::leave(&mut session, player, self.ctx.timestamp)?;
@@ -117,21 +118,20 @@ impl MatchService<'_> {
         validate_mode(mode)?;
         core::ensure_free(self.membership(player).as_ref())?;
         let tickets = self.ctx.db.stdb_match_ticket_v1();
-        let entered_at = tickets
-            .player()
-            .find(player)
-            .map_or(self.ctx.timestamp, |ticket| ticket.entered_at);
-        let ticket = StdbMatchTicketV1 {
-            player,
-            mode: mode.to_string(),
-            entered_at,
-        };
-        if tickets.player().find(player).is_some() {
-            tickets.player().update(ticket);
+        if let Some(existing) = tickets.player().find(player) {
+            tickets.player().update(StdbMatchTicketV1 {
+                mode: mode.to_string(),
+                ..existing
+            });
             return Ok(());
         }
         tickets
-            .try_insert(ticket)
+            .try_insert(StdbMatchTicketV1 {
+                player,
+                mode: mode.to_string(),
+                entered_at: self.ctx.timestamp,
+                queue_order: 0,
+            })
             .map_internal_ctx(format!("failed to queue player {player}"))?;
         Ok(())
     }
@@ -143,19 +143,24 @@ impl MatchService<'_> {
 
     /// Matches queued players of `rules.mode` into started matches, oldest ticket first, `rules.capacity` players each.
     /// Players beyond the last full group keep waiting. A ticket whose player is already in a match is deleted. The
+    /// tickets are read again before every group, because the route of one group can seat a player who still waits. The
     /// seats are shuffled and every player counts as ready. Call it from your own reducer or interval.
     pub fn form_groups(&self, rules: &MatchRulesV1) -> DbResult<Vec<MatchId>> {
         rules.validate()?;
         let tickets = self.ctx.db.stdb_match_ticket_v1();
-        let (stale, waiting): (Vec<_>, Vec<_>) = tickets
-            .mode()
-            .filter(&rules.mode)
-            .partition(|ticket| self.membership(ticket.player).is_some_and(|row| row.active));
-        for ticket in stale {
-            tickets.player().delete(ticket.player);
-        }
+        let capacity = usize::from(rules.capacity);
         let mut formed = Vec::new();
-        for group in core::fifo_groups(waiting, usize::from(rules.capacity)) {
+        loop {
+            let waiting: Vec<StdbMatchTicketV1> = tickets.mode().filter(&rules.mode).collect();
+            let (stale, group) = core::next_group(waiting, capacity, |player| {
+                self.membership(player).is_some_and(|row| row.active)
+            });
+            for ticket in stale {
+                tickets.player().delete(ticket.player);
+            }
+            let Some(group) = group else {
+                return Ok(formed);
+            };
             let players: Vec<spacetimedb::Identity> = group.iter().map(|ticket| ticket.player).collect();
             for player in &players {
                 tickets.player().delete(*player);
@@ -167,7 +172,6 @@ impl MatchService<'_> {
             self.publish_event(&session, &changes)?;
             formed.push(session.m.match_id);
         }
-        Ok(formed)
     }
 
     /// Ends the turn of `player` and moves to the next player still in the match.
@@ -236,9 +240,9 @@ impl MatchService<'_> {
     }
 
     /// Call from the app's `client_disconnected` reducer. A player goes offline with their last connection: their queue
-    /// ticket is dropped, a lobby player leaves and an in-progress player starts the reconnect grace: the deadline
-    /// forfeits them unless a new connection restores them first. It never runs the route, so a route error cannot undo
-    /// the disconnect.
+    /// ticket is dropped and a lobby or in-progress player starts the reconnect grace. The deadline removes a lobby
+    /// player, or forfeits an in-progress one, unless a new connection restores them first. It never runs the route, so
+    /// a route error cannot undo the disconnect. The route runs when the deadline fires.
     pub fn on_disconnect(&self) -> DbResult<()> {
         let player = self.ctx.sender();
         let connection_id = self
@@ -477,6 +481,7 @@ impl MatchService<'_> {
         let match_id = session.m.match_id;
         for part in &mut session.parts {
             if part.participant_id == 0 {
+                core::ensure_free(self.membership(part.player).as_ref())?;
                 *part = db
                     .stdb_match_participant_v1()
                     .try_insert(part.clone())

@@ -75,7 +75,10 @@ choice of what a missed-turn limit does is always yours.
   is an unlisted link, not access control.
 - The host migrates to the longest-present player when the host leaves.
 - `finish(match_id, Ranking::Scores(..) | Ranking::Placements(..))` is idempotent: only the first call writes results and
-  emits the end event. Players who left or forfeited rank after the others.
+  emits the end event. Both rankings become dense placements, 1 is the winner. Players still in the match rank first,
+  then the ones who left or forfeited, even with a better score or placement. Listed players rank by score or placement
+  and ties share a placement. Players you leave out tie right after the listed ones of their group. A participant listed
+  twice is `E418`.
 - When the players still in the match drop below `end_below_active`, or the miss policy is `EndMatch`, the crate ends the
   match itself. The remaining players share placement 1 and win, and the others rank by when they left, later is better.
   Call `finish` with scores from your own reducer before that if you want score-based results.
@@ -87,11 +90,13 @@ choice of what a missed-turn limit does is always yours.
 
 ## Queue
 
-`enqueue(player, mode)` puts a player in line, one ticket per player. Queueing again with another mode switches the mode and
-keeps the place in line. `dequeue(player)` leaves the line and returns whether the player was in it.
+`enqueue(player, mode)` puts a player in line, one ticket per player. Each ticket gets a rising `queue_order`, which
+decides who is first even when two players queue in one reducer at the same timestamp. Queueing again with another mode
+switches the mode and keeps the place in line. `dequeue(player)` leaves the line and returns whether the player was in it.
 
 `form_groups(&rules)` takes the tickets of `rules.mode`, oldest first, and starts a match for every full group of
-`rules.capacity` players. Players beyond the last full group keep waiting. Seats are shuffled and every queued player counts
+`rules.capacity` players. Players beyond the last full group keep waiting. It reads the tickets again before every
+group, so a route that seats a waiting player while one group starts never puts that player in a second match. Seats are shuffled and every queued player counts
 as ready. The crate owns no queue scheduler: call `form_groups` from your own reducer or interval.
 
 - A player in an open or in-progress match cannot queue (`E409`).
@@ -117,12 +122,13 @@ fn client_disconnected(ctx: &ReducerContext) -> DbResult<()> {
 The crate keeps one presence row per live connection, and a player is online while any row remains. A second tab, or a
 new connection that lands before the old one drops, never marks the player disconnected. When the last connection goes:
 
-- a lobby player leaves the lobby;
+- a lobby player is `Disconnected` and keeps the seat for `reconnect_grace_seconds`, then the deadline removes them
+  from the lobby and emits `Left` through your route, unless a new connection restored them first;
 - an in-progress player is `Disconnected` and keeps the seat for `reconnect_grace_seconds`, then the deadline forfeits
   them, unless a new connection restored them first. With a grace of `0` the deadline fires about a second later.
 
 `Disconnected` is a status clients read from the views, not an event. The hooks never run your signal route, so a route
-error cannot reject a connection or undo a disconnect. SpacetimeDB runs the connection hooks around HTTP calls,
+error cannot reject a connection or undo a disconnect. The route runs when a deadline fires. SpacetimeDB runs the connection hooks around HTTP calls,
 including CLI SQL queries. A query authenticated as a disconnected player can mark them active and restart their
 grace period when the query ends. Use a separate identity to observe a disconnect in a local test.
 
@@ -144,6 +150,10 @@ fn route(ctx: &ReducerContext, dispatch: &Dispatch<'_>) -> DbResult<()> {
 
 - The event carries `match_id` and the ordered `changes`: `Joined`, `Left`, `Started`, `Forfeited`, `TurnChanged`,
   `TurnTimedOut` and `Ended`. One call emits at most one event per match.
+- When the last player leaves a lobby, the crate deletes the match and the event ends with `Left` followed by
+  `Ended(MatchEndV1 { aborted: true })`. The match rows are gone by then, so `Ended` is the last signal for that id.
+- A route that rejects `Ended` also rolls back the `abort` or `finish` call that made it, so recovering a stuck match
+  depends on the route accepting the end event.
 - Rewards and other writes you make in the route are atomic with the change.
 - A scheduled transition (a turn timeout or a grace forfeit) runs in a reducer the scheduler calls. If your route fails
   there, the deadline row stays and fires again one interval later, so a match never freezes. A route that never stops
@@ -163,14 +173,15 @@ Everything is private except the views. Clients read through views and never wri
 | `stdb_match_code_v1` | private table | join codes of open private matches |
 | `stdb_match_ticket_v1` | private table | players waiting in the queue |
 | `stdb_match_interval_deadline_v1` | private scheduled table | turn and reconnect deadlines |
-| `stdb_match_interval_deadline_scheduled_v1` | scheduled reducer | applies a deadline if it is still current and deletes its row |
+| `stdb_match_interval_deadline_run_v1` | scheduled reducer | applies a deadline if it is still current and deletes its row |
 | `vw_stdb_match_my_match_v1` | view | the caller's match, with its join code |
 | `vw_stdb_match_my_participants_v1` | view | the seats of the caller's match |
 | `vw_stdb_match_my_turn_v1` | view | the turn of the caller's match |
 | `vw_stdb_match_open_v1` | view | public open matches, never with a join code |
 
 The views are procedural: a membership point read, then the match by primary key, and one single-column index lookup for
-the seats. They read by primary key and single-column index only. The open listing is an `AnonymousViewContext` view, so it is computed once
+the seats. They read by primary key and single-column index only. A player sees a live match only through an active
+membership. A player who left an unfinished match sees nothing there, and sees the results again once it ended. The open listing is an `AnonymousViewContext` view, so it is computed once
 for every subscriber.
 
 Deadlines are interval rows: SpacetimeDB keeps an interval row after its reducer ran, even when the reducer failed, and runs

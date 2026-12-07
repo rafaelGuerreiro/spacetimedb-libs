@@ -169,6 +169,11 @@ mod table {
         pub mode: String,
         /// When the player first queued. Switching mode keeps it.
         pub entered_at: Timestamp,
+        /// Place in line, rising with every new ticket and kept when the mode changes. Tickets made in one reducer share
+        /// a timestamp, so this decides who is first.
+        #[unique]
+        #[auto_inc]
+        pub queue_order: u64,
     }
 
     /// A turn deadline or a reconnect deadline. An interval row stays after its reducer runs, even when the reducer fails,
@@ -177,7 +182,7 @@ mod table {
         accessor = stdb_match_interval_deadline_v1,
         name = "stdb_match_interval_deadline_v1",
         private,
-        scheduled(stdb_match_interval_deadline_scheduled_v1)
+        scheduled(stdb_match_interval_deadline_run_v1)
     )]
     #[derive(Debug, Clone, PartialEq)]
     pub struct StdbMatchIntervalDeadlineV1 {
@@ -195,8 +200,8 @@ mod table {
     }
 
     /// Applies a deadline if it is still current and deletes its row. A failure leaves the row for the next interval.
-    #[reducer(name = "stdb_match_interval_deadline_scheduled_v1")]
-    pub fn stdb_match_interval_deadline_scheduled_v1(ctx: &ReducerContext, job: StdbMatchIntervalDeadlineV1) -> DbResult<()> {
+    #[reducer(name = "stdb_match_interval_deadline_run_v1")]
+    pub fn stdb_match_interval_deadline_run_v1(ctx: &ReducerContext, job: StdbMatchIntervalDeadlineV1) -> DbResult<()> {
         ctx.require_internal_access()?;
         ctx.matches().run_deadline(&job)
     }
@@ -228,7 +233,7 @@ mod table {
 
 pub use table::{
     StdbMatchCodeV1, StdbMatchIntervalDeadlineV1, StdbMatchMembershipV1, StdbMatchParticipantV1, StdbMatchPresenceV1,
-    StdbMatchTicketV1, StdbMatchTurnV1, StdbMatchV1, stdb_match_code_v1, stdb_match_interval_deadline_scheduled_v1,
+    StdbMatchTicketV1, StdbMatchTurnV1, StdbMatchV1, stdb_match_code_v1, stdb_match_interval_deadline_run_v1,
     stdb_match_interval_deadline_v1, stdb_match_membership_v1, stdb_match_participant_v1, stdb_match_presence_v1,
     stdb_match_ticket_v1, stdb_match_turn_v1, stdb_match_v1, vw_stdb_match_my_match_v1, vw_stdb_match_my_participants_v1,
     vw_stdb_match_my_turn_v1, vw_stdb_match_open_v1,

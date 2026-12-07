@@ -15,6 +15,7 @@ Contains Rust libraries that provide common backend functionalities for Spacetim
 - **`stdb-signal`**: In-module signal bus: sync handlers in the same transaction, deferred handlers in their own
 - **`stdb-services`**: The `impl_services!` macro for per-domain service structs over `ReducerContext` (its proc-macro backend, `stdb-macros`, is re-exported)
 - **`stdb-decision`**: Jev and OpenAI Decisions API client: call it from a procedure, or queue requests from a reducer
+- **`stdb-inventory`**: Fungible holdings per owner: award, all-or-nothing spend, atomic exchange, and one-time grants
 - **`stdb-match`**: Lobbies, a FIFO queue, match lifecycle, turn deadlines, and reconnect grace. Match events run through `stdb-signal`.
 
 Each crate is independent. Add only the ones your module needs.

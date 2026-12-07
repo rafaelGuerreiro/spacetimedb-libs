@@ -4,8 +4,13 @@ use crate::{
     StdbMatchTurnV1, StdbMatchV1, TurnChangeV1, VisibilityV1,
 };
 use spacetimedb::{Identity, Timestamp};
-use std::{collections::HashMap, time::Duration};
+use std::{
+    cmp::Reverse,
+    collections::{HashMap, HashSet},
+    time::Duration,
+};
 use stdb_error::{DbError, DbResult};
+use stdb_validate::ValidationError;
 
 /// Everything the state machine reads and writes for one match.
 #[derive(Debug, Clone)]
@@ -138,10 +143,18 @@ pub(crate) fn new_group(players: &[Identity], rules: MatchRulesV1, now: Timestam
     Ok((session, effects))
 }
 
-/// Takes tickets oldest first, `capacity` at a time. Players beyond the last full group keep waiting.
-pub(crate) fn fifo_groups(mut tickets: Vec<StdbMatchTicketV1>, capacity: usize) -> Vec<Vec<StdbMatchTicketV1>> {
-    tickets.sort_by_key(|ticket| (ticket.entered_at, ticket.player));
-    tickets.chunks_exact(capacity.max(1)).map(<[_]>::to_vec).collect()
+/// Splits off the tickets of players who are in a match already, then takes the `capacity` oldest of the others. The
+/// caller reads the tickets again before every group, because a route call between two groups can seat a queued player.
+pub(crate) fn next_group(
+    tickets: Vec<StdbMatchTicketV1>,
+    capacity: usize,
+    in_match: impl Fn(Identity) -> bool,
+) -> (Vec<StdbMatchTicketV1>, Option<Vec<StdbMatchTicketV1>>) {
+    let (stale, mut waiting): (Vec<_>, Vec<_>) = tickets.into_iter().partition(|ticket| in_match(ticket.player));
+    waiting.sort_by_key(|ticket| ticket.queue_order);
+    let capacity = capacity.max(1);
+    let group = (waiting.len() >= capacity).then(|| waiting.into_iter().take(capacity).collect());
+    (stale, group)
 }
 
 fn seat_player(session: &mut Session, effects: &mut Effects, player: Identity, now: Timestamp) {
@@ -202,6 +215,7 @@ fn remove_from_lobby(session: &mut Session, effects: &mut Effects, idx: usize) {
     if session.parts.is_empty() {
         effects.delete_match = true;
         effects.dropped_code = session.m.join_code.take();
+        effects.changes.push(MatchChangeV1::Ended(MatchEndV1 { aborted: true }));
         return;
     }
     migrate_host(session, leaver);
@@ -450,28 +464,25 @@ pub(crate) fn player_offline(session: &mut Session, player: Identity) -> Effects
     let Some(idx) = session.parts.iter().position(|part| part.player == player && in_play(part)) else {
         return effects;
     };
-    match session.m.state {
-        MatchStateV1::Open => remove_from_lobby(session, &mut effects, idx),
-        MatchStateV1::InProgress => {
-            let grace = Duration::from_secs(u64::from(session.m.rules.reconnect_grace_seconds.max(1)));
-            let part = &mut session.parts[idx];
-            part.status = ParticipantStatusV1::Disconnected;
-            part.disconnects += 1;
-            effects.deadlines.push((
-                grace,
-                DeadlineKindV1::Grace(GraceDeadlineV1 {
-                    participant_id: part.participant_id,
-                    disconnects: part.disconnects,
-                }),
-            ));
-        },
-        MatchStateV1::Ended => {},
+    if session.m.state == MatchStateV1::Ended {
+        return effects;
     }
+    let grace = Duration::from_secs(u64::from(session.m.rules.reconnect_grace_seconds.max(1)));
+    let part = &mut session.parts[idx];
+    part.status = ParticipantStatusV1::Disconnected;
+    part.disconnects += 1;
+    effects.deadlines.push((
+        grace,
+        DeadlineKindV1::Grace(GraceDeadlineV1 {
+            participant_id: part.participant_id,
+            disconnects: part.disconnects,
+        }),
+    ));
     effects
 }
 
 pub(crate) fn player_online(session: &mut Session, player: Identity) -> Effects {
-    if session.m.state != MatchStateV1::InProgress {
+    if session.m.state == MatchStateV1::Ended {
         return Effects::default();
     }
     let reconnecting = session
@@ -486,17 +497,22 @@ pub(crate) fn player_online(session: &mut Session, player: Identity) -> Effects 
 
 /// Whether the deadline still describes the match: the same turn is on, or the same disconnect is still waiting.
 pub(crate) fn is_current(kind: &DeadlineKindV1, session: &Session) -> bool {
-    if session.m.state != MatchStateV1::InProgress {
-        return false;
-    }
     match kind {
-        DeadlineKindV1::Turn(turn) => session.turn.as_ref().is_some_and(|current| current.turn == *turn),
-        DeadlineKindV1::Grace(grace) => session.parts.iter().any(|part| {
-            part.participant_id == grace.participant_id
-                && part.status == ParticipantStatusV1::Disconnected
-                && part.disconnects == grace.disconnects
-        }),
+        DeadlineKindV1::Turn(turn) => {
+            session.m.state == MatchStateV1::InProgress && session.turn.as_ref().is_some_and(|current| current.turn == *turn)
+        },
+        DeadlineKindV1::Grace(grace) => {
+            session.m.state != MatchStateV1::Ended && waiting_grace(session, grace.participant_id, grace.disconnects).is_some()
+        },
     }
+}
+
+fn waiting_grace(session: &Session, participant_id: ParticipantId, disconnects: u32) -> Option<usize> {
+    session.parts.iter().position(|part| {
+        part.participant_id == participant_id
+            && part.status == ParticipantStatusV1::Disconnected
+            && part.disconnects == disconnects
+    })
 }
 
 pub(crate) fn grace_deadline(
@@ -506,16 +522,13 @@ pub(crate) fn grace_deadline(
     now: Timestamp,
 ) -> Effects {
     let mut effects = Effects::default();
-    if session.m.state != MatchStateV1::InProgress {
+    let Some(idx) = waiting_grace(session, participant_id, disconnects) else {
         return effects;
-    }
-    let current = session.parts.iter().position(|part| {
-        part.participant_id == participant_id
-            && part.status == ParticipantStatusV1::Disconnected
-            && part.disconnects == disconnects
-    });
-    if let Some(idx) = current {
-        depart(session, &mut effects, idx, ParticipantStatusV1::Forfeited, now);
+    };
+    match session.m.state {
+        MatchStateV1::Open => remove_from_lobby(session, &mut effects, idx),
+        MatchStateV1::InProgress => depart(session, &mut effects, idx, ParticipantStatusV1::Forfeited, now),
+        MatchStateV1::Ended => {},
     }
     effects
 }
@@ -525,30 +538,15 @@ pub(crate) fn finish(session: &mut Session, ranking: Ranking<'_>, now: Timestamp
         return Ok(Effects::default());
     }
     require_state(&session.m, MatchStateV1::InProgress)?;
-    let mut scores = Vec::new();
-    let placements = match ranking {
+    let (placements, scores) = match ranking {
         Ranking::Scores(listed) => {
             check_participants(session, listed.iter().map(|(id, _)| *id))?;
-            scores = listed.to_vec();
-            let left: Vec<ParticipantId> = session
-                .parts
-                .iter()
-                .filter(|part| !in_play(part))
-                .map(|part| part.participant_id)
-                .collect();
-            let mut placements = rank_by_score(listed, &left);
-            let last = placements.iter().map(|(_, placement)| *placement).max().unwrap_or(0);
-            let unlisted = session
-                .parts
-                .iter()
-                .map(|part| part.participant_id)
-                .filter(|id| !listed.iter().any(|(listed_id, _)| listed_id == id));
-            placements.extend(unlisted.map(|id| (id, last + 1)));
-            placements
+            (tiered_ranking(&session.parts, listed), listed.to_vec())
         },
         Ranking::Placements(listed) => {
             check_participants(session, listed.iter().map(|(id, _)| *id))?;
-            listed.to_vec()
+            let keys: Vec<(ParticipantId, Reverse<u16>)> = listed.iter().map(|(id, place)| (*id, Reverse(*place))).collect();
+            (tiered_ranking(&session.parts, &keys), Vec::new())
         },
     };
     let mut effects = Effects::default();
@@ -557,6 +555,7 @@ pub(crate) fn finish(session: &mut Session, ranking: Ranking<'_>, now: Timestamp
 }
 
 fn check_participants(session: &Session, ids: impl Iterator<Item = ParticipantId>) -> DbResult<()> {
+    let mut seen = HashSet::new();
     for id in ids {
         if session.parts.iter().all(|part| part.participant_id != id) {
             return Err(DbError::NotFound(format!(
@@ -564,8 +563,36 @@ fn check_participants(session: &Session, ids: impl Iterator<Item = ParticipantId
                 session.m.match_id
             )));
         }
+        if !seen.insert(id) {
+            return Err(ValidationError::field_invalid(
+                "ranking",
+                format!("lists participant {id} of match {} twice", session.m.match_id),
+            ));
+        }
     }
     Ok(())
+}
+
+/// Dense placements for every participant: players still in the match first, then the ones who left. Inside each group
+/// the listed ones come first, best key first with ties sharing a placement, and the unlisted ones tie after them.
+fn tiered_ranking<K: Ord + Copy>(parts: &[StdbMatchParticipantV1], listed: &[(ParticipantId, K)]) -> Vec<(ParticipantId, u16)> {
+    let mut ranking: Vec<(ParticipantId, u16)> = Vec::new();
+    for staying in [true, false] {
+        let group = parts
+            .iter()
+            .filter(|part| in_play(part) == staying)
+            .map(|part| part.participant_id);
+        let (keyed, unkeyed): (Vec<_>, Vec<_>) = group.partition(|id| listed.iter().any(|(listed_id, _)| listed_id == id));
+        let keyed: Vec<(ParticipantId, K)> = listed.iter().copied().filter(|(id, _)| keyed.contains(id)).collect();
+        ranking.extend(dense_ranks(keyed, last_placement(&ranking)));
+        let tied: Vec<(ParticipantId, ())> = unkeyed.into_iter().map(|id| (id, ())).collect();
+        ranking.extend(dense_ranks(tied, last_placement(&ranking)));
+    }
+    ranking
+}
+
+fn last_placement(ranking: &[(ParticipantId, u16)]) -> u16 {
+    ranking.iter().map(|(_, placement)| *placement).max().unwrap_or(0)
 }
 
 pub(crate) fn abort(session: &mut Session, now: Timestamp) -> Effects {
@@ -642,7 +669,7 @@ pub fn rank_by_score(scores: &[(ParticipantId, i64)], left: &[ParticipantId]) ->
     ranking
 }
 
-fn dense_ranks(mut scores: Vec<(ParticipantId, i64)>, after: u16) -> Vec<(ParticipantId, u16)> {
+fn dense_ranks<K: Ord + Copy>(mut scores: Vec<(ParticipantId, K)>, after: u16) -> Vec<(ParticipantId, u16)> {
     scores.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
     let mut placement = after;
     let mut previous = None;
@@ -787,21 +814,47 @@ mod tests {
         assert!(rank_by_score(&[], &[1]).is_empty());
     }
 
-    #[test]
-    fn queued_players_form_full_groups_oldest_first() {
-        let ticket = |n: u8, secs: i64| StdbMatchTicketV1 {
+    fn ticket(n: u8, order: u64) -> StdbMatchTicketV1 {
+        StdbMatchTicketV1 {
             player: player(n),
             mode: "duel".to_string(),
-            entered_at: at(secs),
-        };
-        let tickets = vec![ticket(1, 30), ticket(2, 10), ticket(3, 20), ticket(4, 40), ticket(5, 50)];
+            entered_at: at(0),
+            queue_order: order,
+        }
+    }
 
-        let groups = fifo_groups(tickets, 2);
-        let players: Vec<Vec<Identity>> = groups
-            .iter()
-            .map(|group| group.iter().map(|ticket| ticket.player).collect())
-            .collect();
-        assert_eq!(players, vec![vec![player(2), player(3)], vec![player(1), player(4)]]);
+    fn group_players(group: Option<Vec<StdbMatchTicketV1>>) -> Option<Vec<Identity>> {
+        group.map(|group| group.iter().map(|ticket| ticket.player).collect())
+    }
+
+    #[test]
+    fn queued_players_form_groups_by_queue_order_even_with_equal_timestamps() {
+        let tickets = vec![ticket(1, 3), ticket(2, 1), ticket(3, 2), ticket(4, 4)];
+
+        let (stale, group) = next_group(tickets, 2, |_| false);
+        assert!(stale.is_empty());
+        assert_eq!(group_players(group), Some(vec![player(2), player(3)]));
+    }
+
+    #[test]
+    fn a_short_queue_forms_no_group() {
+        let (_, group) = next_group(vec![ticket(1, 1)], 2, |_| false);
+        assert!(group.is_none());
+    }
+
+    #[test]
+    fn a_player_seated_between_two_groups_is_dropped_from_the_queue_not_regrouped() {
+        let mut waiting = vec![ticket(1, 1), ticket(2, 2), ticket(3, 3), ticket(4, 4)];
+        let mut seated: Vec<Identity> = Vec::new();
+
+        let (_, first) = next_group(waiting.clone(), 2, |p| seated.contains(&p));
+        assert_eq!(group_players(first), Some(vec![player(1), player(2)]));
+        waiting.retain(|t| t.player != player(1) && t.player != player(2));
+        seated.push(player(3));
+
+        let (stale, second) = next_group(waiting, 2, |p| seated.contains(&p));
+        assert_eq!(stale.iter().map(|t| t.player).collect::<Vec<_>>(), vec![player(3)]);
+        assert!(second.is_none());
     }
 
     #[test]
@@ -960,5 +1013,142 @@ mod tests {
         let placements: Vec<Option<u16>> = session.parts.iter().map(|part| part.placement).collect();
         assert_eq!(placements, vec![Some(1), Some(4), Some(3), Some(2)]);
         assert!(session.parts[0].winner && !session.parts[1].winner);
+    }
+
+    fn open_lobby(players: u8, grace: u32) -> Session {
+        let mut rules = turn_rules(4);
+        rules.reconnect_grace_seconds = grace;
+        let (mut session, _) = new_lobby(player(1), rules, VisibilityV1::Public, None, at(0));
+        session.m.match_id = 7;
+        for n in 2..=players {
+            join(&mut session, player(n), false, at(0)).unwrap();
+        }
+        for (id, part) in (1..).zip(session.parts.iter_mut()) {
+            part.participant_id = id;
+            part.match_id = 7;
+        }
+        session
+    }
+
+    fn grace_of(effects: &Effects) -> (u64, u32) {
+        let Some((_, DeadlineKindV1::Grace(grace))) = effects.deadlines.first().copied() else {
+            panic!("no grace deadline was scheduled");
+        };
+        (grace.participant_id, grace.disconnects)
+    }
+
+    #[test]
+    fn a_lobby_disconnect_keeps_the_seat_and_emits_nothing_until_the_grace_runs_out() {
+        let mut session = open_lobby(2, 30);
+
+        let offline = player_offline(&mut session, player(2));
+        assert!(offline.changes.is_empty() && !offline.delete_match && offline.removed.is_empty());
+        assert_eq!(session.parts.len(), 2);
+        assert_eq!(
+            offline.deadlines.first().map(|(interval, _)| *interval),
+            Some(Duration::from_secs(30))
+        );
+        let (participant_id, disconnects) = grace_of(&offline);
+        assert!(is_current(
+            &DeadlineKindV1::Grace(GraceDeadlineV1 {
+                participant_id,
+                disconnects
+            }),
+            &session
+        ));
+
+        let expired = grace_deadline(&mut session, participant_id, disconnects, at(40));
+        assert_eq!(expired.changes, vec![MatchChangeV1::Left(player(2))]);
+        assert_eq!(expired.removed.len(), 1);
+        assert_eq!(session.parts.len(), 1);
+    }
+
+    #[test]
+    fn a_lobby_player_who_reconnects_in_time_keeps_the_seat() {
+        let mut session = open_lobby(2, 30);
+        let (participant_id, disconnects) = grace_of(&player_offline(&mut session, player(2)));
+
+        player_online(&mut session, player(2));
+        assert_eq!(status(&session, 2), ParticipantStatusV1::Active);
+        assert!(!is_current(
+            &DeadlineKindV1::Grace(GraceDeadlineV1 {
+                participant_id,
+                disconnects
+            }),
+            &session
+        ));
+        let stale = grace_deadline(&mut session, participant_id, disconnects, at(40));
+        assert!(stale.changes.is_empty());
+        assert_eq!(session.parts.len(), 2);
+    }
+
+    #[test]
+    fn the_last_lobby_player_to_leave_closes_the_match_with_an_aborted_end() {
+        let mut session = open_lobby(1, 30);
+        let (participant_id, disconnects) = grace_of(&player_offline(&mut session, player(1)));
+
+        let effects = grace_deadline(&mut session, participant_id, disconnects, at(40));
+        assert!(effects.delete_match);
+        assert_eq!(
+            effects.changes,
+            vec![
+                MatchChangeV1::Left(player(1)),
+                MatchChangeV1::Ended(MatchEndV1 { aborted: true })
+            ]
+        );
+
+        let mut kicked = open_lobby(2, 30);
+        let effects = kick(&mut kicked, player(1), player(2)).unwrap();
+        assert!(!effects.delete_match);
+        assert_eq!(effects.changes, vec![MatchChangeV1::Left(player(2))]);
+        let effects = leave(&mut kicked, player(1), at(1)).unwrap();
+        assert_eq!(
+            effects.changes.last(),
+            Some(&MatchChangeV1::Ended(MatchEndV1 { aborted: true }))
+        );
+    }
+
+    fn placement(session: &Session, n: u8) -> Option<u16> {
+        session.parts.iter().find(|part| part.player == player(n)).unwrap().placement
+    }
+
+    #[test]
+    fn omitted_survivors_rank_above_scored_leavers() {
+        let mut session = playing(turn_rules(4), 4);
+        forfeit(&mut session, player(4), at(20)).unwrap();
+
+        finish(&mut session, Ranking::Scores(&[(2, 10), (4, 99)]), at(30)).unwrap();
+        assert_eq!(placement(&session, 2), Some(1));
+        assert_eq!(placement(&session, 1), Some(2));
+        assert_eq!(placement(&session, 3), Some(2));
+        assert_eq!(placement(&session, 4), Some(3));
+        assert_eq!(session.parts[3].score, Some(99));
+    }
+
+    #[test]
+    fn explicit_placements_become_dense_with_survivors_first() {
+        let mut session = playing(turn_rules(4), 4);
+        forfeit(&mut session, player(1), at(20)).unwrap();
+
+        finish(&mut session, Ranking::Placements(&[(1, 1), (2, 5), (3, 5), (4, 9)]), at(30)).unwrap();
+        assert_eq!(placement(&session, 2), Some(1));
+        assert_eq!(placement(&session, 3), Some(1));
+        assert_eq!(placement(&session, 4), Some(2));
+        assert_eq!(placement(&session, 1), Some(3));
+        assert!(session.parts[1].winner && session.parts[2].winner);
+        assert!(!session.parts[0].winner);
+    }
+
+    #[test]
+    fn a_ranking_that_lists_a_participant_twice_is_rejected_and_changes_nothing() {
+        let mut session = playing(turn_rules(2), 2);
+        let before = session.clone();
+
+        for ranking in [Ranking::Scores(&[(1, 5), (1, 6)]), Ranking::Placements(&[(2, 1), (2, 2)])] {
+            let err = finish(&mut session, ranking, at(30)).unwrap_err().to_string();
+            assert!(err.starts_with("E418") && err.contains("twice"), "{err}");
+        }
+        assert_eq!(session.m.state, MatchStateV1::InProgress);
+        assert_eq!(session.parts, before.parts);
     }
 }
