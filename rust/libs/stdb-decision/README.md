@@ -100,7 +100,7 @@ A queued request runs later, in a scheduled procedure that has no caller to read
 ```rust
 #[stdb_decision::credentials]
 fn credentials_for(ctx: &ReducerContext, query: &DecisionKeyQuery) -> DbResult<DecisionCredentials> {
-    // find the key, build the credentials
+    DecisionCredentials::new(find_key(ctx, query)?)
 }
 ```
 
