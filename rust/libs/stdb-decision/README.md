@@ -128,7 +128,7 @@ STDB_DECISION_OPENAI_API_KEY="$OPENAI_KEY_FROM_YOUR_VAULT" spacetime publish my-
   `.gitignore`. Never commit it. `spacetime.json` is meant to be committed, so keep keys out of it.
 - Values are kept across ordinary publishes. `spacetime publish --delete-data` wipes them with the data, so set the
   keys again.
-- Values are stored in plaintext. The database owner and its collaborators can read them (`spacetime env list`
+- Values are stored in plaintext. The database owner and collaborators with private-table read access can read them (`spacetime env list`
   prints them), and anyone who can publish can change them. Treat everyone with that access as someone who holds
   the key.
 - Your module is the other way out: never return the key from a reducer, procedure or view, and never log it.
@@ -139,9 +139,22 @@ Earlier versions kept the key in the private table `stdb_decision_token_v1`, set
 That table, `DecisionTokenExt`, `decide_with_api_key` and the table-backed `decide` are gone. `decide` now takes
 credentials: `ctx.decide(&credentials, &request)`.
 
-Before you upgrade, delete the token rows with `remove_decision_token` from the old version, or publish with
-`--delete-data`. A table that still holds rows can block the publish that removes it. Then declare the env variables
-and set the keys as above.
+The upgrade removes tables, and on SpacetimeDB 2.17 an in-place publish that removes a table that still has rows is
+blocked. Two old tables can hold rows:
+
+- `stdb_decision_token_v1`, the token table of this crate.
+- `admin_v1`, which the old examples filled in their `init` reducer. Your own module may have a similar table.
+
+Pick one way:
+
+1. **Clear the rows first.** Publish the old schema once more with a cleanup reducer of your own that checks who calls
+   it and deletes every row of both tables (`remove_decision_token` for each provider, and a delete of the `admin_v1`
+   rows). Call it, then publish the new version, which removes the tables. Keep `admin_v1` if you still use it: a
+   staged upgrade can leave that table in place and drop only the token table.
+2. **Publish over the data.** On a development database, publish with `--delete-data`. This wipes every table and
+   also the env values, so set the keys again after it.
+
+Then declare the env variables and set the keys as above.
 
 ## Workflow 1: procedures
 

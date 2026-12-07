@@ -40,7 +40,7 @@ impl DecisionCredentials {
     pub fn require(env_name: &str, value: Option<String>) -> DbResult<Self> {
         let Some(api_key) = value else {
             return Err(DbError::NotFound(format!(
-                "decision API key {env_name} is not set; set it when you publish (see the stdb-decision README)"
+                "decision API key {env_name} is not set; set it when you publish"
             )));
         };
         validate_api_key(env_name, &api_key)?;
@@ -94,10 +94,10 @@ impl fmt::Debug for DecisionCredentials {
     }
 }
 
+/// The key goes into a header, where anything but visible ASCII is rejected or changes the request.
 #[must_use = "a validation result must be checked"]
 fn validate_api_key(field: &str, api_key: &str) -> DbResult<()> {
     validate_text(field, api_key, 1, MAX_API_KEY_LEN)?;
-    // The key goes into a header, where anything but visible ASCII is rejected or changes the request.
     if !api_key.chars().all(|c| c.is_ascii_graphic()) {
         return Err(ValidationError::field_invalid(
             field,
@@ -189,7 +189,7 @@ mod tests {
 
         assert_eq!(
             err.to_string(),
-            "E404: decision API key STDB_DECISION_OPENAI_API_KEY is not set; set it when you publish (see the stdb-decision README)"
+            "E404: decision API key STDB_DECISION_OPENAI_API_KEY is not set; set it when you publish"
         );
     }
 
