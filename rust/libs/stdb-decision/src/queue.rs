@@ -1,9 +1,4 @@
-use crate::{
-    DecisionProviderV1, DecisionRequestV1, DecisionResponseV1,
-    client::{self, missing_token},
-    token::stdb_decision_token_v1,
-    types::validate_text,
-};
+use crate::{DecisionProviderV1, DecisionRequestV1, DecisionResponseV1, client, hook, types::validate_text};
 use spacetimedb::{Identity, ProcedureContext, ReducerContext, SpacetimeType, Table, Timestamp};
 use std::time::Duration;
 use stdb_error::{DbError, DbResult, ResultExt};
@@ -82,7 +77,7 @@ mod table {
         pub requester: Identity,
         /// What was asked.
         pub request: DecisionRequestV1,
-        /// Opaque text that comes back in [`DecisionCompletedV1`], for example the id of the row you are deciding on.
+        /// Opaque text that comes back in [`DecisionCompletedV1`](super::DecisionCompletedV1), for example the id of the row you are deciding on.
         pub tag: String,
         /// How many tries and how long to wait between them.
         pub retry: DecisionRetryV1,
@@ -177,7 +172,7 @@ pub trait DecisionQueueExt {
     /// Queues `request` for one try and returns its `request_id`. The request runs after the current
     /// transaction commits, and is dropped if the transaction rolls back.
     ///
-    /// Fails right away when the request is invalid or no token is registered for its provider.
+    /// Fails right away when the request is invalid or the module has no API key for its provider.
     fn request_decision(&self, request: DecisionRequestV1, tag: &str) -> DbResult<u64> {
         self.request_decision_with_retry(request, tag, DecisionRetryV1::ONCE)
     }
@@ -195,9 +190,7 @@ impl DecisionQueueExt for ReducerContext {
         validate_queued(&request, tag, &retry)?;
 
         let provider = request.provider;
-        if self.db.stdb_decision_token_v1().provider().find(provider).is_none() {
-            return Err(missing_token(provider));
-        }
+        hook::credentials(&self.env, provider)?;
 
         let queued = self
             .db
@@ -270,7 +263,10 @@ fn run(ctx: &mut ProcedureContext, request_id: u64) -> DbResult<()> {
             request,
             attempts,
             max_attempts,
-        } => match client::attempt(ctx, &request) {
+        } => match hook::credentials(&ctx.env, request.provider)
+            .map_err(client::Failure::permanent)
+            .and_then(|credentials| client::attempt(ctx, &credentials, &request))
+        {
             Ok(response) => finish(ctx, request_id, DecisionOutcomeV1::Succeeded(response)),
             Err(failure) => {
                 let retrying = will_retry(failure.transient, attempts, max_attempts);

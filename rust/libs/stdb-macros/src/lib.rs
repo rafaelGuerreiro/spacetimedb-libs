@@ -1,4 +1,4 @@
-//! Proc-macro backend of `stdb-services` and `stdb-signal`. Depend on those crates instead of this one.
+//! Proc-macro backend of `stdb-services`, `stdb-signal` and `stdb-decision`. Depend on those crates instead of this one.
 
 use proc_macro::TokenStream;
 use proc_macro2::{Ident, Span, TokenStream as TokenStream2, TokenTree};
@@ -158,6 +158,85 @@ pub fn route(args: TokenStream, item: TokenStream) -> TokenStream {
         .into()
 }
 
+fn check_credentials_signature(item: &ItemFn) -> Result<()> {
+    let sig = &item.sig;
+    if let Some(asyncness) = &sig.asyncness {
+        return Err(syn::Error::new_spanned(asyncness, "a credentials function cannot be `async`"));
+    }
+    if let Some(where_clause) = &sig.generics.where_clause {
+        return Err(syn::Error::new_spanned(
+            where_clause,
+            "a credentials function cannot be generic",
+        ));
+    }
+    if !sig.generics.params.is_empty() {
+        return Err(syn::Error::new_spanned(
+            &sig.generics,
+            "a credentials function cannot be generic",
+        ));
+    }
+    if let Some(variadic) = &sig.variadic {
+        return Err(syn::Error::new_spanned(variadic, "a credentials function cannot be variadic"));
+    }
+    if let Some(receiver) = sig.inputs.iter().find_map(|arg| match arg {
+        FnArg::Receiver(receiver) => Some(receiver),
+        FnArg::Typed(_) => None,
+    }) {
+        return Err(syn::Error::new_spanned(
+            receiver,
+            "a credentials function is a free function and cannot take `self`",
+        ));
+    }
+    if sig.inputs.len() != 2 {
+        return Err(syn::Error::new(
+            sig.paren_token.span.join(),
+            "a credentials function takes `(env: &Environment, provider: DecisionProviderV1)`",
+        ));
+    }
+    if matches!(sig.output, ReturnType::Default) {
+        return Err(syn::Error::new_spanned(
+            sig,
+            "a credentials function must return `DbResult<DecisionCredentials>`",
+        ));
+    }
+    Ok(())
+}
+
+fn expand_credentials(args: TokenStream2, item: ItemFn) -> Result<TokenStream2> {
+    if !args.is_empty() {
+        return Err(syn::Error::new_spanned(args, "`#[credentials]` takes no arguments"));
+    }
+    check_credentials_signature(&item)?;
+    let name = &item.sig.ident;
+    let env = Ident::new("env", Span::mixed_site());
+    let provider = Ident::new("provider", Span::mixed_site());
+
+    Ok(quote! {
+        #item
+
+        #[cfg(target_arch = "wasm32")]
+        #[unsafe(no_mangle)]
+        fn __stdb_decision_credentials_v1(
+            #env: &::stdb_decision::__private::Environment,
+            #provider: ::stdb_decision::DecisionProviderV1,
+        ) -> ::stdb_decision::__private::DbResult<::stdb_decision::DecisionCredentials> {
+            #name(#env, #provider)
+        }
+
+        const _: ::stdb_decision::CredentialsHook = #name;
+    })
+}
+
+/// Implementation of `stdb_decision::credentials`; see its documentation.
+#[doc(hidden)]
+#[proc_macro_attribute]
+pub fn credentials(args: TokenStream, item: TokenStream) -> TokenStream {
+    let item = parse_macro_input!(item as ItemFn);
+    expand_credentials(args.into(), item)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -229,5 +308,37 @@ mod tests {
     fn the_ext_trait_name_drops_the_raw_prefix() {
         let services = Ident::new_raw("Type", Span::call_site());
         assert_eq!(ext_trait_ident(&services).to_string(), "TypeExt");
+    }
+
+    fn credentials_error(args: TokenStream2, item: TokenStream2) -> Option<String> {
+        let item = syn::parse2::<ItemFn>(item).ok()?;
+        expand_credentials(args, item).err().map(|e| e.to_string())
+    }
+
+    #[test]
+    fn credentials_rejects_signatures_it_cannot_call() {
+        let cases = [
+            (quote! { async fn k(a: &A, b: B) -> R {} }, "cannot be `async`"),
+            (quote! { fn k<T>(a: &A, b: B) -> R {} }, "cannot be generic"),
+            (quote! { fn k(a: &A, b: B) -> R where A: X {} }, "cannot be generic"),
+            (quote! { fn k(&self, b: B) -> R {} }, "cannot take `self`"),
+            (quote! { fn k(a: &A) -> R {} }, "takes `(env"),
+            (quote! { fn k(a: &A, b: B) {} }, "must return `DbResult<DecisionCredentials>`"),
+        ];
+        for (item, expected) in cases {
+            let err = credentials_error(TokenStream2::new(), item).unwrap_or_default();
+            assert!(err.contains(expected), "{err}");
+        }
+    }
+
+    #[test]
+    fn credentials_takes_no_arguments() {
+        let err = credentials_error(quote! { name = "x" }, quote! { fn k(a: &A, b: B) -> R {} });
+        assert_eq!(err.as_deref(), Some("`#[credentials]` takes no arguments"));
+    }
+
+    #[test]
+    fn a_valid_credentials_function_expands() {
+        assert!(credentials_error(TokenStream2::new(), quote! { fn k(a: &A, b: B) -> R {} }).is_none());
     }
 }

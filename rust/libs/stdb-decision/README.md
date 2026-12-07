@@ -42,43 +42,121 @@ let request = DecisionRequestV1 {
 
 Question names must be unique. Answers come back in question order.
 
-## API token
+## API keys
 
-Each provider has one token in the private table `stdb_decision_token_v1`. Register it from a reducer of your
-own, and check who calls it. The crate has no built-in reducer for this, because any client could call it.
+The keys live in your module's environment (`spacetimedb::env`), not in a table. The crate never declares or reads
+the environment: your module reads the values and passes a `DecisionCredentials` to the crate for each call.
+
+Add the variables to the module's one `#[spacetimedb::env]` struct. The recommended names are
+`STDB_DECISION_JEV_API_KEY` and `STDB_DECISION_OPENAI_API_KEY`. Avoid a plain `OPENAI_API_KEY`: the CLI forwards the
+declared names from the publisher's shell, so a personal key that is already exported would land in the database
+without anyone noticing.
 
 ```rust
-use stdb_decision::{DecisionProviderV1, DecisionTokenExt};
+use spacetimedb::{Environment, env};
+use stdb_decision::{DecisionCredentials, DecisionProviderV1};
+use stdb_error::DbResult;
 
-#[reducer]
-fn set_openai_key(ctx: &ReducerContext, api_key: String) -> DbResult<()> {
-    require_admin(ctx)?;
-    ctx.register_decision_token(DecisionProviderV1::OpenAi, &api_key, None, None)
+#[env]
+pub struct Env {
+    pub STDB_DECISION_JEV_API_KEY: Option<String>,
+    pub STDB_DECISION_OPENAI_API_KEY: Option<String>,
+}
+
+fn credentials_for(env: &Environment, provider: DecisionProviderV1) -> DbResult<DecisionCredentials> {
+    match provider {
+        DecisionProviderV1::Jev => DecisionCredentials::require("STDB_DECISION_JEV_API_KEY", env.STDB_DECISION_JEV_API_KEY()),
+        DecisionProviderV1::OpenAi => {
+            DecisionCredentials::require("STDB_DECISION_OPENAI_API_KEY", env.STDB_DECISION_OPENAI_API_KEY())
+        },
+    }
 }
 ```
 
-The last two arguments override the provider's default endpoint URL (must be `https://`) and model, for example to
-reach Jev through a gateway: `Some("https://api.venice.ai/api/v1/decisions")` and `Some("jev-latest")`.
+- With `Option<String>`, the module publishes without the key, and a call fails with
+  `E404: decision API key STDB_DECISION_OPENAI_API_KEY is not set; set it when you publish`. With a plain `String`,
+  the publish itself is refused until the value is set.
+- A key that is not declared in the env struct is not an error value: reading it panics in the host. Declare every key
+  you read.
+- `DecisionCredentials::new(api_key)` builds credentials from a value you got another way. The key must be 1 to 512
+  visible ASCII characters.
+- Override the endpoint or the model, for example to reach Jev through a gateway:
+  `DecisionCredentials::new(key)?.endpoint_url("https://api.venice.ai/api/v1/decisions")?.model("jev-latest")?`.
+  The endpoint must start with `https://`, because the key is sent along. Declare your own env variables for these if
+  you want to set them at publish time.
+- Errors name the field or the variable, never the value. `Debug` on `DecisionCredentials` hides the key, and the type
+  is not a `SpacetimeType`, so it can't be stored in a table or returned from a reducer by accident.
 
 | Provider | Default endpoint | Default model |
 |---|---|---|
 | `Jev` | `https://api.typesafe.ai/v1/systemone` | `jev-latest` |
 | `OpenAi` | `https://api.openai.com/v1/decisions` | `gpt-6-luna` |
 
+### The credentials function (feature `queue`)
+
+A queued request runs later, in a scheduled procedure that has no caller to read the key from. Mark one function with
+`#[stdb_decision::credentials]` and the crate calls it whenever it needs the key. Use the same `credentials_for` as
+above:
+
+```rust
+#[stdb_decision::credentials]
+fn credentials_for(env: &Environment, provider: DecisionProviderV1) -> DbResult<DecisionCredentials> {
+    // as above
+}
+```
+
+- `request_decision` calls it when the request is queued, so a missing key fails in the reducer that asked.
+- The scheduled procedure calls it again before each try, so a rotated key is used by the next try. If it fails then,
+  the request ends as `Failed` with that error.
+- The key is never written to a table, including the queued request.
+- No function is a link error (`undefined symbol: __stdb_decision_credentials_v1`). Two are rejected on wasm.
+- Native tests call `stdb_decision::set_native_credentials(Some(credentials_for))`.
+
+## How to set the keys
+
+Set a key when you publish, from a shell variable that has the declared name:
+
+```bash
+STDB_DECISION_OPENAI_API_KEY="$OPENAI_KEY_FROM_YOUR_VAULT" spacetime publish my-database
+```
+
+- The CLI forwards only the shell variables that the module declares. A shell value wins over a stored one, even
+  when it is empty.
+- Rotate a key without uploading the module again: `STDB_DECISION_OPENAI_API_KEY=... spacetime publish --env-only my-database`.
+  Remove one with `--unset-env STDB_DECISION_OPENAI_API_KEY`.
+- To avoid typing it, put the values in `spacetime.local.json` (an `env` map) and add `spacetime.local.json` to
+  `.gitignore`. Never commit it. `spacetime.json` is meant to be committed, so keep keys out of it.
+- Values are kept across ordinary publishes. `spacetime publish --delete-data` wipes them with the data, so set the
+  keys again.
+- Values are stored in plaintext. The database owner and its collaborators can read them (`spacetime env list`
+  prints them), and anyone who can publish can change them. Treat everyone with that access as someone who holds
+  the key.
+- Your module is the other way out: never return the key from a reducer, procedure or view, and never log it.
+
+## Upgrading from the token table
+
+Earlier versions kept the key in the private table `stdb_decision_token_v1`, set with `register_decision_token`.
+That table, `DecisionTokenExt`, `decide_with_api_key` and the table-backed `decide` are gone. `decide` now takes
+credentials: `ctx.decide(&credentials, &request)`.
+
+Before you upgrade, delete the token rows with `remove_decision_token` from the old version, or publish with
+`--delete-data`. A table that still holds rows can block the publish that removes it. Then declare the env variables
+and set the keys as above.
+
 ## Workflow 1: procedures
 
-Call `decide` from your own procedure. It reads the token, makes the HTTP request and returns the answers.
+Call `decide` from your own procedure. Build the credentials from `ctx.env`, then it makes the HTTP request and
+returns the answers.
 
 ```rust
 use stdb_decision::{DecisionProcedureExt, DecisionRequestV1, DecisionResponseV1};
 
 #[procedure]
 fn triage(ctx: &mut ProcedureContext, request: DecisionRequestV1) -> Result<DecisionResponseV1, String> {
-    ctx.decide(&request).map_err(|err| err.to_string())
+    let credentials = credentials_for(&ctx.env, request.provider).map_err(|err| err.to_string())?;
+    ctx.decide(&credentials, &request).map_err(|err| err.to_string())
 }
 ```
-
-`decide_with_api_key(&self, api_key, &request)` does the same with a key you manage yourself.
 
 ## Workflow 2: tables and a handler (feature `queue`)
 
@@ -118,9 +196,9 @@ fn on_decision(ctx: &ReducerContext, done: &DecisionCompletedV1) -> DbResult<()>
 }
 ```
 
-- The feature is opt-in because it needs a `#[stdb_signal::route]` function in the module. Without one, a module that
-  uses it fails to link (`undefined symbol: __stdb_signal_dispatch_v1`).
-- `request_decision` fails right away if the request is invalid or the provider has no token.
+- The feature is opt-in because it needs a `#[stdb_signal::route]` function and a `#[stdb_decision::credentials]`
+  function in the module. Without a route, a module that uses it fails to link (`undefined symbol: __stdb_signal_dispatch_v1`).
+- `request_decision` fails right away if the request is invalid or the credentials function fails, for example with `E404` because the key is not set.
 - A provider or network failure is not lost: it is saved as `DecisionOutcomeV1::Failed` and the handler runs.
 - The handler runs once per request. The result stays in `stdb_decision_result_v1`: delete the row when you have
   used it.
@@ -139,7 +217,7 @@ ctx.request_decision_with_retry(triage_request(text), &ticket_id.to_string(), re
 - `max_attempts` is 1 to 10. `delay_millis` is 2 seconds to 1 hour, counted from the start of one try to the start
   of the next.
 - Tried again: no connection, a timeout, a rate limit (429), and provider-side errors (408 and 5xx).
-- Final on the first try: a rejected key or request (other 4xx), a missing token, and an answer that doesn't parse.
+- Final on the first try: a rejected key or request (other 4xx), a key the credentials function can't supply, and an answer that doesn't parse.
 - SpacetimeDB deletes a scheduled row before its procedure starts. The request therefore lives in its own table
   until the result is saved, and each try schedules the next one before it calls the provider. If a try dies
   half-way or the host restarts, the next one takes over. When no try is left, the outcome is `Failed`.
@@ -153,7 +231,6 @@ data a client must not see, so expose what clients need through your own view (s
 
 | Name | Kind | Feature | Purpose |
 |---|---|---|---|
-| `stdb_decision_token_v1` | private table | always | API token per provider |
 | `stdb_decision_request_v1` | private table | `queue` | requests that have no outcome yet |
 | `stdb_decision_attempt_v1` | private scheduled table | `queue` | one row per scheduled try |
 | `stdb_decision_result_v1` | private table | `queue` | outcome of each request |

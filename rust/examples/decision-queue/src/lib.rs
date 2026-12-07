@@ -1,9 +1,9 @@
 //! Workflow 2: a reducer queues the request, and a handler runs when the answer returns.
 //!
-//! Publish it, register a key, then open a ticket and read it back through the view:
+//! Publish it with a key in the shell, then open a ticket and read it back through the view:
 //!
 //! ```text
-//! spacetime call <db> set_decision_token '{"openAi": {}}' '"sk-..."'
+//! STDB_DECISION_OPENAI_API_KEY=sk-... spacetime publish <db>
 //! spacetime call <db> open_ticket '{"openAi": {}}' '"I cancelled on the 28th and I am still being charged."'
 //! spacetime sql <db> 'SELECT * FROM vw_ticket_v1'
 //! ```
@@ -14,10 +14,10 @@
     reason = "the table, reducer and procedure macros generate undocumented items with fully qualified paths that the lints blame on the attribute"
 )]
 
-use spacetimedb::{Identity, ReducerContext, SpacetimeType, Table, ViewContext, reducer, table, view};
+use spacetimedb::{Environment, Identity, ReducerContext, SpacetimeType, Table, ViewContext, env, reducer, table, view};
 use stdb_decision::{
-    DecisionAnswerV1, DecisionChoiceV1, DecisionCompletedV1, DecisionLevelV1, DecisionOutcomeV1, DecisionProviderV1,
-    DecisionQuestionV1, DecisionQueueExt, DecisionRequestV1, DecisionResponseV1, DecisionRetryV1, DecisionTokenExt,
+    DecisionAnswerV1, DecisionChoiceV1, DecisionCompletedV1, DecisionCredentials, DecisionLevelV1, DecisionOutcomeV1,
+    DecisionProviderV1, DecisionQuestionV1, DecisionQueueExt, DecisionRequestV1, DecisionResponseV1, DecisionRetryV1,
     stdb_decision_result_v1,
 };
 use stdb_error::{DbError, DbResult, ResultExt};
@@ -31,11 +31,22 @@ const TRIAGE_RETRY: DecisionRetryV1 = DecisionRetryV1 {
     delay_millis: 5_000,
 };
 
-/// Whoever publishes the module can register API keys.
-#[table(accessor = admin_v1, name = "admin_v1", private)]
-pub struct AdminV1 {
-    #[primary_key]
-    pub identity: Identity,
+/// The publish-time settings. `Option` lets the module publish without a key, and a call then fails with `E404`
+/// that names the missing variable. Declare a key as a plain `String` to refuse the publish instead.
+#[env]
+pub struct Env {
+    pub STDB_DECISION_JEV_API_KEY: Option<String>,
+    pub STDB_DECISION_OPENAI_API_KEY: Option<String>,
+}
+
+#[stdb_decision::credentials]
+fn credentials_for(env: &Environment, provider: DecisionProviderV1) -> DbResult<DecisionCredentials> {
+    match provider {
+        DecisionProviderV1::Jev => DecisionCredentials::require("STDB_DECISION_JEV_API_KEY", env.STDB_DECISION_JEV_API_KEY()),
+        DecisionProviderV1::OpenAi => {
+            DecisionCredentials::require("STDB_DECISION_OPENAI_API_KEY", env.STDB_DECISION_OPENAI_API_KEY())
+        },
+    }
 }
 
 #[derive(Debug, PartialEq, SpacetimeType)]
@@ -70,22 +81,6 @@ pub struct TicketV1 {
 #[view(accessor = vw_ticket_v1, name = "vw_ticket_v1", public)]
 pub fn vw_ticket_v1(ctx: &ViewContext) -> Vec<TicketV1> {
     ctx.db.ticket_v1().owner().filter(ctx.sender()).collect()
-}
-
-#[reducer(init)]
-pub fn init(ctx: &ReducerContext) {
-    ctx.db.admin_v1().insert(AdminV1 { identity: ctx.sender() });
-}
-
-/// `stdb-decision` has no reducer for the key, so the module decides who may set it.
-#[reducer(name = "set_decision_token")]
-pub fn set_decision_token(ctx: &ReducerContext, provider: DecisionProviderV1, api_key: String) -> DbResult<()> {
-    if ctx.db.admin_v1().identity().find(ctx.sender()).is_none() {
-        return Err(DbError::Forbidden(
-            "only the module owner can set a decision token".to_string(),
-        ));
-    }
-    ctx.register_decision_token(provider, &api_key, None, None)
 }
 
 /// Saves the ticket and queues the triage. Both commit together: if this reducer fails, nothing is queued.
