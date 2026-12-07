@@ -7,8 +7,7 @@ system, and a module adds only the crates it needs.
 
 - `rust/` is a Cargo workspace. Every library crate lives in `rust/libs/<crate>`.
 - Crates: `stdb-error`, `stdb-uuid`, `stdb-validate`, `stdb-dice`, `stdb-duration`, `stdb-signal`, `stdb-decision`,
-  `stdb-match`, `stdb-macros` (proc-macro backend, never depended on directly) and `stdb-services`.
-  `stdb-inventory` is a placeholder.
+  `stdb-match`, `stdb-inventory`, `stdb-macros` (proc-macro backend, never depended on directly) and `stdb-services`.
 - `rust/tests/` holds compile-only check crates (`publish = false`) for macro expansions that exist only on wasm. The wasm
   check builds them. No runtime or integration tests go there.
 - All crates share one version from `[workspace.package]` in `rust/Cargo.toml`.
