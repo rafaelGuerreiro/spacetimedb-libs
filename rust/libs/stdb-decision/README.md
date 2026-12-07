@@ -437,6 +437,8 @@ STDB_DECISION_JEV_API_KEY="$YOUR_JEV_KEY" STDB_DECISION_OPENAI_API_KEY="$YOUR_OP
   It then publishes the current build over the same database and expects the request to end as `failed` with one
   handler run. The base build needs the same two procedures, so build it from a checkout of the base branch that holds
   a copy of this example, without the `timeout` call.
+  Each upgrade run leaves one database behind, with its env values removed and no key in it. Delete it with
+  `spacetime delete -s <server> <database>-upgrade-<random>` (the script prints the exact name).
 - If the last step cannot remove the values, the script says so, tries again on exit and exits with a failure.
 
 ## Tables and procedures
