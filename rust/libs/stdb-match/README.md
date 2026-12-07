@@ -127,6 +127,10 @@ new connection that lands before the old one drops, never marks the player disco
 - an in-progress player is `Disconnected` and keeps the seat for `reconnect_grace_seconds`, then the deadline forfeits
   them, unless a new connection restored them first. With a grace of `0` the deadline fires about a second later.
 
+When the host restarts, it runs `client_disconnected` for every connection that was open, so no presence row outlives a
+restart (checked on SpacetimeDB 2.17, including a killed host), and the grace deadlines of those players start from the
+restart. The crate needs no `init` reducer for this.
+
 `Disconnected` is a status clients read from the views, not an event. The hooks never run your signal route, so a route
 error cannot reject a connection or undo a disconnect. The route runs when a deadline fires. SpacetimeDB runs the connection hooks around HTTP calls,
 including CLI SQL queries. A query authenticated as a disconnected player can mark them active and restart their
