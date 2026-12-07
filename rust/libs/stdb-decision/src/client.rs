@@ -85,7 +85,7 @@ fn send(
     interpret_response(provider, model, &request.questions, parts.status.as_u16(), &body.into_bytes())
 }
 
-/// The body of a failed call is never read: it is provider text, which can echo the key.
+/// The body of a failed call is discarded without being parsed or logged: it is provider text, which can echo the key.
 fn interpret_response(
     provider: DecisionProviderV1,
     model: &str,

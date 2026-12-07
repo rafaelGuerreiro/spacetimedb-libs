@@ -1,5 +1,7 @@
-//! Probes for `rust/libs/stdb-decision/scripts/live-check.sh`: one procedure that sends a fixed request per case
-//! and returns the kinds of the answers or a fixed error category, never provider text. Run the script by hand with real keys, never in CI.
+//! Probes for `rust/libs/stdb-decision/scripts/live-check.sh`. `live_probe` sends a fixed request per case and returns
+//! the kinds of the answers or a fixed error category, never provider text. `live_queue_open` and `live_queue_status`
+//! queue a request and read back the kind of its outcome and how many times the handler ran. Run the script by hand
+//! with real keys, never in CI.
 //!
 //! The keys come from the module's env. `STDB_DECISION_LIVE_ENDPOINT_URL` points both providers at another
 //! `https://` URL, which the script uses to reach an endpoint that does not exist. The queue stage also gives each

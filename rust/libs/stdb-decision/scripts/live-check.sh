@@ -5,11 +5,14 @@ set +x
 database="${1:-stdb-decision-live-check}"
 server="${SPACETIME_SERVER:-local}"
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
-wasm="${WASM:-$repo_root/rust/target/wasm32-unknown-unknown/debug/example_decision_live_check.wasm}"
-case "$wasm" in
-  /* | [A-Za-z]:*) ;;
-  *) wasm="$PWD/$wasm" ;;
-esac
+absolute_path() {
+  case "$1" in
+    /* | [A-Za-z]:*) echo "$1" ;;
+    *) echo "$PWD/$1" ;;
+  esac
+}
+
+wasm="$(absolute_path "${WASM:-$repo_root/rust/target/wasm32-unknown-unknown/debug/example_decision_live_check.wasm}")"
 fake_key="fake-key-for-live-check"
 fake_endpoint="https://decisions.invalid/v1/decisions"
 cases=(predicate choice score refusal all)
@@ -21,6 +24,11 @@ status_pattern='^'$ws'"outcome=(none|succeeded|failed),runs=([0-9]{1,4})"'$ws'$'
 providers=(jev openai)
 failures=0
 base_wasm="${UPGRADE_BASE_WASM:-}"
+if [ -n "$base_wasm" ]; then
+  base_wasm="$(absolute_path "$base_wasm")"
+fi
+duplicate_window_millis=20000
+base_signal_limit=20
 env_database="$database"
 
 jev_key="${STDB_DECISION_JEV_API_KEY:-}"
@@ -131,10 +139,12 @@ now_millis() {
   python3 -c 'import time; print(int(time.time() * 1000))' 2>/dev/null || date +%s%3N
 }
 
+run_id="r$(now_millis)"
+
 probe() {
   local provider="$1" case_name="$2" start end output status
   start="$(now_millis)"
-  output="$(cli call -s "$server" "$database" live_probe "$(provider_arg "$provider")" "\"$case_name\"" 2>/dev/null)"
+  output="$(cli call -s "$server" "$env_database" live_probe "$(provider_arg "$provider")" "\"$case_name\"" 2>/dev/null)"
   status=$?
   end="$(now_millis)"
   PROBE_MILLIS=$((end - start))
@@ -175,14 +185,41 @@ queue_status() {
 }
 
 wait_for_outcome() {
-  local tag="$1" limit="$2" waited=0
+  local tag="$1" limit_millis=$(($2 * 1000)) start="$3"
   queue_status "$tag"
-  while [ "$QUEUE_OUTCOME" = none ] && [ "$waited" -lt "$limit" ]; do
+  while [ "$QUEUE_OUTCOME" = none ] && [ $(($(now_millis) - start)) -lt "$limit_millis" ]; do
     sleep 1
-    waited=$((waited + 1))
     queue_status "$tag"
   done
-  QUEUE_WAITED="$waited"
+  QUEUE_ELAPSED=$(($(now_millis) - start))
+}
+
+settle_queue() {
+  local tag="$1" expected="$2" limit="$3" start="$4" label="$5" quiet_from="${6:-$4}" remaining
+  wait_for_outcome "$tag" "$limit" "$start"
+  PROBE_MILLIS="$QUEUE_ELAPSED"
+  if [ "$QUEUE_OUTCOME" != "$expected" ] || [ "$QUEUE_RUNS" != 1 ]; then
+    fail "$label: expected outcome=$expected with one handler run, got outcome=$QUEUE_OUTCOME runs=$QUEUE_RUNS"
+    return 1
+  fi
+  if [ "$QUEUE_ELAPSED" -gt $((limit * 1000)) ]; then
+    fail "$label: the outcome arrived after the $limit second budget"
+    return 1
+  fi
+  if [ "$quiet_from" = done ]; then
+    quiet_from="$(now_millis)"
+  fi
+  remaining=$((quiet_from + duplicate_window_millis - $(now_millis)))
+  if [ "$remaining" -gt 0 ]; then
+    sleep $((remaining / 1000 + 1))
+  fi
+  queue_status "$tag"
+  if [ "$QUEUE_OUTCOME" != "$expected" ] || [ "$QUEUE_RUNS" != 1 ]; then
+    fail "$label: the handler ran again, outcome=$QUEUE_OUTCOME runs=$QUEUE_RUNS"
+    return 1
+  fi
+  PROBE_MILLIS="$QUEUE_ELAPSED"
+  pass "$label: outcome=$expected, handler ran once"
 }
 
 expect_queue_outcome() {
@@ -194,20 +231,64 @@ expect_queue_outcome() {
     fail "$label ($provider): expected the request to queue, got $QUEUE_RESULT"
     return
   fi
-  wait_for_outcome "$tag" "$limit"
-  PROBE_MILLIS=$(($(now_millis) - start))
-  sleep 4
-  queue_status "$tag"
-  if [ "$QUEUE_OUTCOME" = "$expected" ] && [ "$QUEUE_RUNS" = 1 ]; then
-    pass "$label ($provider): outcome=$QUEUE_OUTCOME, handler ran $QUEUE_RUNS time"
+  settle_queue "$tag" "$expected" "$limit" "$start" "$label ($provider)"
+}
+
+base_try_failed() {
+  cli logs -s "$server" "$env_database" 2>/dev/null | grep -q 'decision request failed: .*try=1/3'
+}
+
+wait_for_base_retry() {
+  local start="$1" limit_millis=$((base_signal_limit * 1000))
+  while ! base_try_failed; do
+    if [ $(($(now_millis) - start)) -ge "$limit_millis" ]; then
+      return 1
+    fi
+    sleep 1
+  done
+}
+
+run_upgrade_stage() {
+  local tag="$run_id-upgrade" start
+  env_database="$database-upgrade"
+  cli delete -s "$server" -y "$env_database" >/dev/null 2>&1
+  publish_module "$base_wasm"
+  apply_env "fake endpoint" "STDB_DECISION_OPENAI_API_KEY=$fake_key" "STDB_DECISION_LIVE_ENDPOINT_URL=$fake_endpoint"
+  start="$(now_millis)"
+  queue_open openai "$tag" 3
+  PROBE_MILLIS=0
+  if [ "$QUEUE_RESULT" != queued ]; then
+    fail "the base module did not queue the request: $QUEUE_RESULT"
     return
   fi
-  fail "$label ($provider): expected outcome=$expected with one handler run, got outcome=$QUEUE_OUTCOME runs=$QUEUE_RUNS"
+  if ! wait_for_base_retry "$start"; then
+    PROBE_MILLIS=$(($(now_millis) - start))
+    fail "the base module did not report a failed first try within $base_signal_limit seconds; the head module was not published"
+    return
+  fi
+  queue_status "$tag"
+  PROBE_MILLIS=$(($(now_millis) - start))
+  if [ "$QUEUE_OUTCOME" != none ]; then
+    fail "the request ended before the upgrade: outcome=$QUEUE_OUTCOME"
+    return
+  fi
+  pass "the base module ran its first try and has a retry waiting"
+  publish_module
+  start="$(now_millis)"
+  PROBE_MILLIS=0
+  pass "the head module published over the base module's database"
+  probe openai predicate
+  if [ "$PROBE_RESULT" = category=unreachable ]; then
+    pass "the module env survived the upgrade"
+  else
+    fail "the module env did not survive the upgrade: $PROBE_RESULT"
+  fi
+  settle_queue "$tag" failed 120 "$start" "the waiting request completed after the upgrade" done
 }
 
 expect_queue_category() {
   local provider="$1" expected="$2" label="$3"
-  queue_open "$provider" "no-key-$provider" 1
+  queue_open "$provider" "$run_id-no-key-$provider" 1
   PROBE_MILLIS=0
   if [ "$QUEUE_RESULT" = "category=$expected" ]; then
     pass "$label ($provider): $expected"
@@ -281,7 +362,7 @@ for provider in "${providers[@]}"; do
   for case_name in "${cases[@]}"; do
     expect_answers "$provider" "$case_name"
   done
-  expect_queue_outcome "$provider" "keyed-$provider" succeeded 60 "a queued request is answered"
+  expect_queue_outcome "$provider" "$run_id-keyed-$provider" succeeded 60 "a queued request is answered"
   clear_env || {
     echo "FAIL  could not remove the $provider key" >&2
     exit 1
@@ -298,39 +379,12 @@ echo "== unreachable endpoint =="
 for provider in "${providers[@]}"; do
   apply_env "fake endpoint" "$(key_name "$provider")=$fake_key" "STDB_DECISION_LIVE_ENDPOINT_URL=$fake_endpoint"
   expect_category "$provider" unreachable "an unreachable endpoint fails the call"
-  expect_queue_outcome "$provider" "unreachable-$provider" failed 10 "a queued request fails once, with a 1 second timeout"
+  expect_queue_outcome "$provider" "$run_id-unreachable-$provider" failed 10 "a queued request fails once, with a 1 second timeout"
 done
 
 if [ -n "$base_wasm" ]; then
   echo "== upgrade =="
-  env_database="$database-upgrade"
-  publish_module "$base_wasm"
-  apply_env "fake endpoint" "STDB_DECISION_OPENAI_API_KEY=$fake_key" "STDB_DECISION_LIVE_ENDPOINT_URL=$fake_endpoint"
-  queue_open openai upgrade 3
-  sleep 3
-  queue_status upgrade
-  PROBE_MILLIS=0
-  if [ "$QUEUE_RESULT" = queued ] && [ "$QUEUE_OUTCOME" = none ]; then
-    pass "the base module has a request waiting for its next try"
-  else
-    fail "the base module did not leave a request waiting: $QUEUE_RESULT, outcome=$QUEUE_OUTCOME"
-  fi
-  publish_module
-  pass "the head module published over the base module's database"
-  probe openai predicate
-  if [ "$PROBE_RESULT" = category=unreachable ]; then
-    pass "the module env survived the upgrade"
-  else
-    fail "the module env did not survive the upgrade: $PROBE_RESULT"
-  fi
-  start="$(now_millis)"
-  wait_for_outcome upgrade 120
-  PROBE_MILLIS=$(($(now_millis) - start))
-  if [ "$QUEUE_OUTCOME" = failed ] && [ "$QUEUE_RUNS" = 1 ]; then
-    pass "the waiting request completed after the upgrade: outcome=$QUEUE_OUTCOME, handler ran $QUEUE_RUNS time"
-  else
-    fail "the waiting request did not complete after the upgrade: outcome=$QUEUE_OUTCOME runs=$QUEUE_RUNS"
-  fi
+  run_upgrade_stage
 fi
 
 echo "== cleanup =="
