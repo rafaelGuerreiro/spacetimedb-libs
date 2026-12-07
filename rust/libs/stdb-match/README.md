@@ -5,9 +5,11 @@ the state machine. Your module owns the game: its tables keyed by `match_id`, wh
 
 ```toml
 [dependencies]
-stdb-match = "0.5.0"
-stdb-signal = "0.5.0"
+stdb-match = { git = "https://github.com/rafaelGuerreiro/spacetimedb-libs" }
+stdb-signal = { git = "https://github.com/rafaelGuerreiro/spacetimedb-libs" }
 ```
+
+`stdb-match` is not published yet, so depend on this repository until the release that includes it.
 
 The crate ships no client reducers, like the other crates here: your reducers authorize the caller and call
 `ctx.matches()`. Players are passed explicitly, so generated or bot identities need no special path.

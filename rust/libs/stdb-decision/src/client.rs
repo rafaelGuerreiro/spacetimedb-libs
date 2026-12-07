@@ -1,8 +1,9 @@
 use crate::{DecisionCredentials, DecisionProviderV1, DecisionQuestionV1, DecisionRequestV1, DecisionResponseV1, jev, openai};
-use spacetimedb::{ProcedureContext, http::Request};
+use spacetimedb::{
+    ProcedureContext, TimeDuration,
+    http::{Request, Timeout},
+};
 use stdb_error::{DbError, DbResult, ErrorMapper};
-
-const SNIPPET_CHARS: usize = 500;
 
 /// Workflow 1: call a provider from your own procedure and use the answer right away.
 ///
@@ -11,6 +12,9 @@ const SNIPPET_CHARS: usize = 500;
 /// `.map_err(|err| err.to_string())` or let it panic, as fits your API.
 pub trait DecisionProcedureExt {
     /// Sends `request` with `credentials`, which your procedure builds from `ctx.env` for each call.
+    ///
+    /// The HTTP call ends after the credentials' timeout (10 seconds unless [`DecisionCredentials::timeout`] says
+    /// otherwise) and fails with a transient error. The procedure holds its instance until then.
     fn decide(&self, credentials: &DecisionCredentials, request: &DecisionRequestV1) -> DbResult<DecisionResponseV1>;
 }
 
@@ -69,57 +73,40 @@ fn send(
         .uri(endpoint_url)
         .header("Authorization", format!("Bearer {}", credentials.api_key()))
         .header("Content-Type", "application/json")
+        .extension(Timeout::from(TimeDuration::from(credentials.timeout_value())))
         .body(body)
         .map_err(|err| Failure::permanent(err.map_internal_error_ctx(format!("failed to build the {label} request"))))?;
 
-    // SpacetimeDB cuts a procedure's HTTP request off at 500 ms, so a slow answer surfaces as this error.
     let response = ctx.http.send(http_request).map_err(|err| {
         Failure::transient(err.map_internal_error_ctx(format!("request to {label} at {endpoint_url} failed")))
     })?;
 
     let (parts, body) = response.into_parts();
-    interpret_response(
-        provider,
-        credentials.api_key(),
-        &request.questions,
-        parts.status.as_u16(),
-        &body.into_bytes(),
-    )
+    interpret_response(provider, model, &request.questions, parts.status.as_u16(), &body.into_bytes())
 }
 
+/// The body of a failed call is discarded without being parsed or logged: it is provider text, which can echo the key.
 fn interpret_response(
     provider: DecisionProviderV1,
-    api_key: &str,
+    model: &str,
     questions: &[DecisionQuestionV1],
     status: u16,
     body: &[u8],
 ) -> Result<DecisionResponseV1, Failure> {
     let label = provider.label();
     if !(200..=299).contains(&status) {
-        log::debug!("{label} error response: status={status}, body={}", snippet(body, api_key));
         return Err(match status {
             429 => Failure::transient(DbError::RateLimited(format!("{label} rate limit reached"))),
-            // A timeout or a provider-side error (Jev uses 529 for "overloaded") can pass on a later try.
             408 | 500..=599 => Failure::transient(DbError::internal(format!("{label} returned status {status}"))),
             _ => Failure::permanent(DbError::internal(format!("{label} returned status {status}"))),
         });
     }
 
     match provider {
-        DecisionProviderV1::Jev => jev::parse_response(questions, body),
-        DecisionProviderV1::OpenAi => openai::parse_response(questions, body),
+        DecisionProviderV1::Jev => jev::parse_response(model, questions, body),
+        DecisionProviderV1::OpenAi => openai::parse_response(model, questions, body),
     }
     .map_err(Failure::permanent)
-}
-
-/// Error bodies can echo the API key, and the error message reaches clients through the result row. The body only goes
-/// to the debug log, with the key removed before the cut so a key at the edge can't survive half-way.
-fn snippet(body: &[u8], api_key: &str) -> String {
-    String::from_utf8_lossy(body)
-        .replace(api_key, "[redacted]")
-        .chars()
-        .take(SNIPPET_CHARS)
-        .collect()
 }
 
 #[cfg(test)]
@@ -128,7 +115,7 @@ mod tests {
     use crate::types::fixtures::questions;
 
     fn interpret(provider: DecisionProviderV1, status: u16, body: &str) -> Result<DecisionResponseV1, Failure> {
-        interpret_response(provider, "fake-test-key", &questions(), status, body.as_bytes())
+        interpret_response(provider, "gpt-6-luna", &questions(), status, body.as_bytes())
     }
 
     #[test]
@@ -147,21 +134,6 @@ mod tests {
         let failure = interpret(DecisionProviderV1::OpenAi, 401, body).unwrap_err();
 
         assert_eq!(failure.error.to_string(), "E500: OpenAI returned status 401");
-    }
-
-    #[test]
-    fn the_logged_body_never_contains_the_key_even_when_the_provider_echoes_it() {
-        let body = format!(
-            "{}Incorrect API key provided: fake-test-key. Also fake-test-key.",
-            "x".repeat(450)
-        );
-
-        let logged = snippet(body.as_bytes(), "fake-test-key");
-
-        assert!(!logged.contains("fake-test-key"), "{logged}");
-        assert!(!logged.contains("fake-test"), "{logged}");
-        assert!(logged.contains("[redacted]"), "{logged}");
-        assert!(logged.chars().count() <= SNIPPET_CHARS);
     }
 
     #[test]

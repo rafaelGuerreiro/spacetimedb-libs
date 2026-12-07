@@ -4,7 +4,8 @@
 use crate::{
     DecisionAnswerV1, DecisionChoiceAnswerV1, DecisionChoiceProbabilityV1, DecisionPredicateAnswerV1, DecisionProviderV1,
     DecisionQuestionKindV1, DecisionQuestionV1, DecisionRefusalAnswerV1, DecisionRequestV1, DecisionResponseV1,
-    DecisionScoreAnswerV1, DecisionScoreProbabilityV1, DecisionUsageV1, answers::check_answer,
+    DecisionScoreAnswerV1, DecisionScoreProbabilityV1, DecisionUsageV1,
+    answers::{check_answer, parse_failure},
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -78,7 +79,6 @@ fn wire_question(question: &DecisionQuestionV1) -> WireQuestion<'_> {
 
 #[derive(Deserialize)]
 struct WireResponse {
-    model: String,
     answers: HashMap<String, WireAnswer>,
     usage: WireUsage,
 }
@@ -110,8 +110,8 @@ enum WireAnswer {
 }
 
 /// Turns the response body into answers in question order.
-pub(crate) fn parse_response(questions: &[DecisionQuestionV1], body: &[u8]) -> DbResult<DecisionResponseV1> {
-    let mut response: WireResponse = serde_json::from_slice(body).map_internal_ctx("failed to parse Jev response")?;
+pub(crate) fn parse_response(model: &str, questions: &[DecisionQuestionV1], body: &[u8]) -> DbResult<DecisionResponseV1> {
+    let mut response: WireResponse = serde_json::from_slice(body).map_err(|err| parse_failure("Jev", &err))?;
 
     let mut answers = Vec::with_capacity(questions.len());
     for question in questions {
@@ -121,19 +121,19 @@ pub(crate) fn parse_response(questions: &[DecisionQuestionV1], body: &[u8]) -> D
                 question.name
             )));
         };
-        let answer = convert_answer(question, wire)?;
-        check_answer(PROVIDER, question, &answer)?;
+        let mut answer = convert_answer(question, wire)?;
+        check_answer(PROVIDER, question, &mut answer)?;
         answers.push(answer);
     }
 
-    if let Some(extra) = response.answers.keys().min() {
-        return Err(DbError::internal(format!(
-            "Jev response has an answer for unknown question '{extra}'"
-        )));
+    if !response.answers.is_empty() {
+        return Err(DbError::internal(
+            "Jev response has an answer for a question that was not asked".to_string(),
+        ));
     }
 
     Ok(DecisionResponseV1 {
-        model: response.model,
+        model: model.to_string(),
         answers,
         usage: DecisionUsageV1 {
             input_tokens: response.usage.input_tokens,
@@ -216,11 +216,11 @@ fn convert_answer(question: &DecisionQuestionV1, wire: WireAnswer) -> DbResult<D
 }
 
 fn reject_leftovers(name: &str, what: &str, leftovers: &HashMap<String, f64>) -> DbResult<()> {
-    let Some(key) = leftovers.keys().min() else {
+    if leftovers.is_empty() {
         return Ok(());
-    };
+    }
     Err(DbError::internal(format!(
-        "Jev answer for question '{name}' reports a probability for unknown {what} '{key}'"
+        "Jev answer for question '{name}' reports a probability for an unknown {what}"
     )))
 }
 
@@ -244,7 +244,7 @@ mod tests {
     }
 
     fn parse(body: Value) -> DbResult<DecisionResponseV1> {
-        parse_response(&questions(), body.to_string().as_bytes())
+        parse_response("jev-latest", &questions(), body.to_string().as_bytes())
     }
 
     fn response(answers: Value) -> Value {
@@ -292,7 +292,10 @@ mod tests {
     fn parses_answers_in_question_order() {
         let parsed = parse(response(full_answers())).unwrap();
 
-        assert_eq!(parsed.model, "jev-1.14.0");
+        assert_eq!(
+            parsed.model, "jev-latest",
+            "the model that was asked for, not the one the provider names"
+        );
         assert_eq!(
             parsed.usage,
             DecisionUsageV1 {
@@ -360,7 +363,7 @@ mod tests {
 
         let err = parse(response(answers)).unwrap_err().to_string();
 
-        assert_eq!(err, "E500: Jev response has an answer for unknown question 'surprise'");
+        assert_eq!(err, "E500: Jev response has an answer for a question that was not asked");
     }
 
     #[test]
@@ -380,7 +383,8 @@ mod tests {
 
         let err = parse(response(answers)).unwrap_err().to_string();
 
-        assert!(err.contains("unknown option 'legal'"), "{err}");
+        assert!(err.contains("unknown option"), "{err}");
+        assert!(!err.contains("legal"), "{err}");
     }
 
     #[test]

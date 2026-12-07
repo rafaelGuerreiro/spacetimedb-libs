@@ -2,6 +2,7 @@
 name = "stdb-decision"
 description = "Jev and OpenAI Decisions API client for SpacetimeDB modules: call it from a procedure, or queue requests from a reducer."
 readme = "README.md"
+exclude = ["scripts"]
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -27,10 +27,10 @@ use stdb_signal::Dispatch;
 use stdb_validate::validate;
 
 const MAX_TEXT_LEN: usize = 10_000;
-// A lost connection, a timeout or a rate limit is tried again. A rejected key is final on the first try.
+/// A lost connection, a timeout or a rate limit is tried again. A rejected key is final on the first try.
 const TRIAGE_RETRY: DecisionRetryV1 = DecisionRetryV1 {
     max_attempts: 3,
-    delay_millis: 5_000,
+    delay_millis: 15_000,
 };
 
 /// The publish-time settings. `Option` lets the module publish without a key, and a call then fails with `E404`
