@@ -375,8 +375,8 @@ if it is still wanted.
   row. The per-try timeout limits the HTTP call, but a late start or a retry can still hold a procedure past your
   deadline, so the timeout and `max_attempts` times the effective delay are planning bounds, not guarantees. Treat your
   deadline as the cutoff and pick a policy that usually fits inside it. Set the per-try timeout
-  (`DecisionCredentials::timeout`) no longer than your deadline, so every call still holding a procedure instance
-  belongs to a request your in-flight cap counts.
+  (`DecisionCredentials::timeout`) no longer than your deadline. That keeps most calls inside it but does not bound a
+  late start or a retry, so keep your in-flight cap conservative.
 - **Reject expired or superseded results by request id.** Keep the `request_id` that `request_decision` returned on the
   entity (or use the `tag`). When the result arrives, apply it only if the id is still the one the entity is waiting for
   and the deadline has not passed. A newer request replaces the stored id, so an older answer finds a different id and
@@ -428,14 +428,15 @@ STDB_DECISION_JEV_API_KEY="$YOUR_JEV_KEY" STDB_DECISION_OPENAI_API_KEY="$YOUR_OP
 - The queue stages use the example's `live_queue_open` and `live_queue_status` procedures, with a tag that is unique to
   each run. With a real key, a queued request must end as `succeeded` within 60 seconds. Against the `.invalid`
   endpoint, where the example gives each try a 1 second timeout, it must end as `failed` within 10 seconds. In both
-  cases the handler must have run exactly once when the outcome arrives and still once after the follow-up try that the
-  queue schedules has passed (20 seconds). The handler keeps only the outcome kind and a run count in a private table,
-  and the script prints only those two values.
-- Set `UPGRADE_BASE_WASM` to a build of the example from the base branch to also run an upgrade stage: it deletes
-  `<database>-upgrade` if it exists, publishes that build there, queues a request, waits until the base module's log
-  shows that the first try failed (the script only checks for it and prints nothing from the log), publishes the
-  current build over the same database, and expects the request to end as `failed` with one handler run. The base build needs the same two procedures,
-  so build it from a checkout of the base branch that holds a copy of this example, without the `timeout` call.
+  cases the handler must have run exactly once when the outcome arrives and still once 20 seconds later, after the
+  follow-up try that the queue schedules (15 seconds after a try starts) has passed. The handler keeps only the
+  outcome kind and a run count in a private table, and the script prints only those two values.
+- Set `UPGRADE_BASE_WASM` to a build of the example from the base branch to also run an upgrade stage. It publishes
+  that build to a new database named `<database>-upgrade-<random>` for each run, queues a request, and waits until the
+  base module's log shows that the first try failed (the script only checks for it and prints nothing from the log).
+  It then publishes the current build over the same database and expects the request to end as `failed` with one
+  handler run. The base build needs the same two procedures, so build it from a checkout of the base branch that holds
+  a copy of this example, without the `timeout` call.
 - If the last step cannot remove the values, the script says so, tries again on exit and exits with a failure.
 
 ## Tables and procedures

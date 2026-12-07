@@ -28,6 +28,7 @@ if [ -n "$base_wasm" ]; then
   base_wasm="$(absolute_path "$base_wasm")"
 fi
 duplicate_window_millis=20000
+final_read_limit=30
 base_signal_limit=20
 env_database="$database"
 
@@ -70,7 +71,16 @@ expected_kinds() {
 }
 
 cli() {
-  (cd "$workdir" && spacetime "$@")
+  (cd "$workdir" && ${CLI_TIMEOUT:+timeout -k 2 "$CLI_TIMEOUT"} spacetime "$@")
+}
+
+remaining_seconds() {
+  local deadline_millis="$1" start="$2" left
+  left=$((deadline_millis - ($(now_millis) - start)))
+  if [ "$left" -le 0 ]; then
+    return 1
+  fi
+  echo $(((left + 999) / 1000))
 }
 
 set_env() {
@@ -139,7 +149,9 @@ now_millis() {
   python3 -c 'import time; print(int(time.time() * 1000))' 2>/dev/null || date +%s%3N
 }
 
-run_id="r$(now_millis)"
+run_id="r$(od -An -N6 -tx1 /dev/urandom | tr -d " 
+")"
+upgrade_database="$database-upgrade-$run_id"
 
 probe() {
   local provider="$1" case_name="$2" start end output status
@@ -185,17 +197,23 @@ queue_status() {
 }
 
 wait_for_outcome() {
-  local tag="$1" limit_millis=$(($2 * 1000)) start="$3"
-  queue_status "$tag"
-  while [ "$QUEUE_OUTCOME" = none ] && [ $(($(now_millis) - start)) -lt "$limit_millis" ]; do
-    sleep 1
+  local tag="$1" limit_millis=$(($2 * 1000)) start="$3" CLI_TIMEOUT
+  QUEUE_OUTCOME=none
+  while [ "$QUEUE_OUTCOME" = none ]; do
+    if ! CLI_TIMEOUT="$(remaining_seconds "$limit_millis" "$start")"; then
+      break
+    fi
     queue_status "$tag"
+    if [ "$QUEUE_OUTCOME" = none ]; then
+      sleep 1
+    fi
   done
   QUEUE_ELAPSED=$(($(now_millis) - start))
+  QUEUE_DONE_AT="$(now_millis)"
 }
 
 settle_queue() {
-  local tag="$1" expected="$2" limit="$3" start="$4" label="$5" quiet_from="${6:-$4}" remaining
+  local tag="$1" expected="$2" limit="$3" start="$4" label="$5" remaining CLI_TIMEOUT="$final_read_limit"
   wait_for_outcome "$tag" "$limit" "$start"
   PROBE_MILLIS="$QUEUE_ELAPSED"
   if [ "$QUEUE_OUTCOME" != "$expected" ] || [ "$QUEUE_RUNS" != 1 ]; then
@@ -206,10 +224,7 @@ settle_queue() {
     fail "$label: the outcome arrived after the $limit second budget"
     return 1
   fi
-  if [ "$quiet_from" = done ]; then
-    quiet_from="$(now_millis)"
-  fi
-  remaining=$((quiet_from + duplicate_window_millis - $(now_millis)))
+  remaining=$((QUEUE_DONE_AT + duplicate_window_millis - $(now_millis)))
   if [ "$remaining" -gt 0 ]; then
     sleep $((remaining / 1000 + 1))
   fi
@@ -218,7 +233,6 @@ settle_queue() {
     fail "$label: the handler ran again, outcome=$QUEUE_OUTCOME runs=$QUEUE_RUNS"
     return 1
   fi
-  PROBE_MILLIS="$QUEUE_ELAPSED"
   pass "$label: outcome=$expected, handler ran once"
 }
 
@@ -239,10 +253,13 @@ base_try_failed() {
 }
 
 wait_for_base_retry() {
-  local start="$1" limit_millis=$((base_signal_limit * 1000))
-  while ! base_try_failed; do
-    if [ $(($(now_millis) - start)) -ge "$limit_millis" ]; then
+  local start="$1" limit_millis=$((base_signal_limit * 1000)) CLI_TIMEOUT
+  while true; do
+    if ! CLI_TIMEOUT="$(remaining_seconds "$limit_millis" "$start")"; then
       return 1
+    fi
+    if base_try_failed && [ $(($(now_millis) - start)) -le "$limit_millis" ]; then
+      return 0
     fi
     sleep 1
   done
@@ -250,8 +267,7 @@ wait_for_base_retry() {
 
 run_upgrade_stage() {
   local tag="$run_id-upgrade" start
-  env_database="$database-upgrade"
-  cli delete -s "$server" -y "$env_database" >/dev/null 2>&1
+  env_database="$upgrade_database"
   publish_module "$base_wasm"
   apply_env "fake endpoint" "STDB_DECISION_OPENAI_API_KEY=$fake_key" "STDB_DECISION_LIVE_ENDPOINT_URL=$fake_endpoint"
   start="$(now_millis)"
@@ -283,7 +299,7 @@ run_upgrade_stage() {
   else
     fail "the module env did not survive the upgrade: $PROBE_RESULT"
   fi
-  settle_queue "$tag" failed 120 "$start" "the waiting request completed after the upgrade" done
+  settle_queue "$tag" failed 120 "$start" "the waiting request completed after the upgrade"
 }
 
 expect_queue_category() {
@@ -394,7 +410,7 @@ if ! cleanup; then
 fi
 echo "removed the values; the database $database is kept, delete it with: spacetime delete -s $server $database"
 if [ -n "$base_wasm" ]; then
-  echo "the upgrade stage used the database $database-upgrade, delete it with: spacetime delete -s $server $database-upgrade"
+  echo "the upgrade stage used the database $upgrade_database, delete it with: spacetime delete -s $server $upgrade_database"
 fi
 
 if [ "$failures" -gt 0 ]; then
