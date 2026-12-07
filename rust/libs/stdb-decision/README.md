@@ -115,6 +115,7 @@ It holds nothing secret. The function can read `ctx.env` and the module's own ta
   the function falls back to another key. The crate caches nothing.
 - The function only reads. In a scheduled try its transaction commits, so a write there would be saved.
 - `ctx.sender()` is the module itself in a scheduled try. Use `query.requester` to know who asked, never `ctx.sender()`.
+- The text of the error the function returns ends up in the `Failed` result row, so it must never include a key.
 - The key is never written to a table of the crate. The queued request keeps `requester` and `credential_ref` only.
 - No function is a link error (`undefined symbol: __stdb_decision_credentials_v1`). Two are rejected on wasm.
 - Native tests call `stdb_decision::set_native_credentials(Some(credentials_for))`.
@@ -135,45 +136,62 @@ fn credentials_for(ctx: &ReducerContext, query: &DecisionKeyQuery) -> DbResult<D
 }
 ```
 
-**Users bring their own key.** The app keeps the keys in a private table and sets them through an authorized reducer:
+**Users bring their own key.** The app keeps the keys in a private table, one row per owner and provider, and sets
+them through an authorized reducer. Look the row up by `query.provider` too, or a key for one provider is sent to the
+other:
 
 ```rust
 #[table(accessor = user_api_key_v1, name = "user_api_key_v1", private)]
 pub struct UserApiKeyV1 {
     #[primary_key]
+    #[auto_inc]
+    pub key_id: u64,
+    #[index(btree)]
     pub owner: Identity,
     pub provider: DecisionProviderV1,
     pub api_key: String,
 }
 
+fn user_key(ctx: &ReducerContext, query: &DecisionKeyQuery) -> Option<String> {
+    ctx.db
+        .user_api_key_v1()
+        .owner()
+        .filter(query.requester)
+        .find(|row| row.provider == query.provider)
+        .map(|row| row.api_key)
+}
+
 #[stdb_decision::credentials]
 fn credentials_for(ctx: &ReducerContext, query: &DecisionKeyQuery) -> DbResult<DecisionCredentials> {
-    let Some(row) = ctx.db.user_api_key_v1().owner().find(query.requester) else {
+    let Some(api_key) = user_key(ctx, query) else {
         return Err(DbError::NotFound("register your API key first".to_string()));
     };
-    DecisionCredentials::new(row.api_key)
+    DecisionCredentials::new(api_key)
 }
 ```
 
-(One row per owner keeps the sketch short. Use a composite key or an index on `owner` if a user has a key per provider.)
-
-**Both: the user's key, else the system key.** A `credential_ref` of `"system"` forces the env key:
+**Both: the user's key, else the system key.** The reference is your own vocabulary: the crate gives no meaning to
+any value. Here `SYSTEM_KEY_REF` forces the env key:
 
 ```rust
+const SYSTEM_KEY_REF: &str = "system";
+
 #[stdb_decision::credentials]
 fn credentials_for(ctx: &ReducerContext, query: &DecisionKeyQuery) -> DbResult<DecisionCredentials> {
-    let user_key = (query.credential_ref != "system")
-        .then(|| ctx.db.user_api_key_v1().owner().find(query.requester))
-        .flatten()
-        .map(|row| row.api_key);
+    let user_key = (query.credential_ref != SYSTEM_KEY_REF).then(|| user_key(ctx, query)).flatten();
     if let Some(api_key) = user_key {
         return DecisionCredentials::new(api_key);
     }
-    DecisionCredentials::require("STDB_DECISION_OPENAI_API_KEY", ctx.env.STDB_DECISION_OPENAI_API_KEY())
+    match query.provider {
+        DecisionProviderV1::Jev => DecisionCredentials::require("STDB_DECISION_JEV_API_KEY", ctx.env.STDB_DECISION_JEV_API_KEY()),
+        DecisionProviderV1::OpenAi => {
+            DecisionCredentials::require("STDB_DECISION_OPENAI_API_KEY", ctx.env.STDB_DECISION_OPENAI_API_KEY())
+        },
+    }
 }
 ```
 
-Queue with `ctx.request_decision(request, &tag, "system")`, or with `""` for the default. The
+Queue with `ctx.request_decision(request, &tag, SYSTEM_KEY_REF)`, or with `""` for the default. The
 [queue example](https://github.com/rafaelGuerreiro/spacetimedb-libs/blob/master/rust/examples/decision-queue/src/lib.rs)
 runs this shape.
 
@@ -183,6 +201,8 @@ If you keep keys in your own table:
 - Set it only through a reducer that checks who calls it. A caller must only be able to write their own row, or an
   admin must write it.
 - Never log a key and never return it from a reducer, procedure or view.
+- The text of an error your function returns is saved in the `Failed` result row, and a view of yours can expose that
+  row. Never put a key or another user secret in it.
 - Keys in a table are stored in plaintext, like env values: whoever can read private tables can read them.
 
 ## How to set the keys
@@ -329,8 +349,8 @@ data a client must not see, so expose what clients need through your own view (s
 
 - SpacetimeDB cuts a procedure's HTTP request off at 500 ms. A slower answer fails with an error (and is tried
   again if the request has a retry policy).
-- An error from the provider carries only the status code. The body goes to the module's debug log, because it can
-  echo part of the API key.
+- An error from the provider carries only the status code. The body goes to the module's debug log with the API key
+  replaced by `[redacted]`, because a provider can echo the key.
 - `spacetime build` runs `wasm-opt` on release builds when it is installed. `wasm-opt` 133 writes imports in a compact
   encoding that `spacetime` 2.14.1 can't read, and the publish fails with `invalid leading byte for external kind`.
   This affects any module, not only this crate. Until the CLI reads that encoding, build with `spacetime build -d` or
