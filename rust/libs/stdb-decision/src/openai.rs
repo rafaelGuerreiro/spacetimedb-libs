@@ -4,7 +4,7 @@
 use crate::{
     DecisionAnswerV1, DecisionChoiceAnswerV1, DecisionChoiceProbabilityV1, DecisionPredicateAnswerV1, DecisionProviderV1,
     DecisionQuestionKindV1, DecisionQuestionV1, DecisionRefusalAnswerV1, DecisionRequestV1, DecisionResponseV1,
-    DecisionScoreAnswerV1, DecisionScoreProbabilityV1, DecisionUsageV1, answers::check_answer,
+    DecisionScoreAnswerV1, DecisionScoreProbabilityV1, DecisionUsageV1, answers::{check_answer, parse_failure},
 };
 use serde::{Deserialize, Serialize};
 use stdb_error::{DbError, DbResult, ResultExt};
@@ -163,7 +163,7 @@ impl WireAnswer {
 
 /// Turns the response body into answers. The provider answers by position, so the count has to match.
 pub(crate) fn parse_response(questions: &[DecisionQuestionV1], body: &[u8]) -> DbResult<DecisionResponseV1> {
-    let response: WireResponse = serde_json::from_slice(body).map_internal_ctx("failed to parse OpenAI response")?;
+    let response: WireResponse = serde_json::from_slice(body).map_err(|err| parse_failure("OpenAI", &err))?;
 
     if response.answers.len() != questions.len() {
         return Err(DbError::internal(format!(
@@ -179,7 +179,7 @@ pub(crate) fn parse_response(questions: &[DecisionQuestionV1], body: &[u8]) -> D
             && reported != question.name
         {
             return Err(DbError::internal(format!(
-                "OpenAI answered question '{}' where '{reported}' was expected",
+                "OpenAI answered question '{}' where another question was expected",
                 question.name
             )));
         }
@@ -391,7 +391,7 @@ mod tests {
 
         let err = parse(response(answers)).unwrap_err().to_string();
 
-        assert_eq!(err, "E500: OpenAI answered question 'team' where 'severity' was expected");
+        assert_eq!(err, "E500: OpenAI answered question 'team' where another question was expected");
     }
 
     #[test]
@@ -411,7 +411,8 @@ mod tests {
 
         let err = parse(response(answers)).unwrap_err().to_string();
 
-        assert!(err.contains("selected unknown option 'legal'"), "{err}");
+        assert!(err.contains("not offered"), "{err}");
+        assert!(!err.contains("legal"), "{err}");
     }
 
     #[test]

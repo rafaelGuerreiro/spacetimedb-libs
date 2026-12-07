@@ -4,7 +4,7 @@
 use crate::{
     DecisionAnswerV1, DecisionChoiceAnswerV1, DecisionChoiceProbabilityV1, DecisionPredicateAnswerV1, DecisionProviderV1,
     DecisionQuestionKindV1, DecisionQuestionV1, DecisionRefusalAnswerV1, DecisionRequestV1, DecisionResponseV1,
-    DecisionScoreAnswerV1, DecisionScoreProbabilityV1, DecisionUsageV1, answers::check_answer,
+    DecisionScoreAnswerV1, DecisionScoreProbabilityV1, DecisionUsageV1, answers::{check_answer, parse_failure},
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -111,7 +111,7 @@ enum WireAnswer {
 
 /// Turns the response body into answers in question order.
 pub(crate) fn parse_response(questions: &[DecisionQuestionV1], body: &[u8]) -> DbResult<DecisionResponseV1> {
-    let mut response: WireResponse = serde_json::from_slice(body).map_internal_ctx("failed to parse Jev response")?;
+    let mut response: WireResponse = serde_json::from_slice(body).map_err(|err| parse_failure("Jev", &err))?;
 
     let mut answers = Vec::with_capacity(questions.len());
     for question in questions {
@@ -126,9 +126,9 @@ pub(crate) fn parse_response(questions: &[DecisionQuestionV1], body: &[u8]) -> D
         answers.push(answer);
     }
 
-    if let Some(extra) = response.answers.keys().min() {
+    if !response.answers.is_empty() {
         return Err(DbError::internal(format!(
-            "Jev response has an answer for unknown question '{extra}'"
+            "Jev response has an answer for a question that was not asked"
         )));
     }
 
@@ -216,11 +216,11 @@ fn convert_answer(question: &DecisionQuestionV1, wire: WireAnswer) -> DbResult<D
 }
 
 fn reject_leftovers(name: &str, what: &str, leftovers: &HashMap<String, f64>) -> DbResult<()> {
-    let Some(key) = leftovers.keys().min() else {
+    if leftovers.is_empty() {
         return Ok(());
-    };
+    }
     Err(DbError::internal(format!(
-        "Jev answer for question '{name}' reports a probability for unknown {what} '{key}'"
+        "Jev answer for question '{name}' reports a probability for an unknown {what}"
     )))
 }
 
@@ -360,7 +360,7 @@ mod tests {
 
         let err = parse(response(answers)).unwrap_err().to_string();
 
-        assert_eq!(err, "E500: Jev response has an answer for unknown question 'surprise'");
+        assert_eq!(err, "E500: Jev response has an answer for a question that was not asked");
     }
 
     #[test]
@@ -380,7 +380,8 @@ mod tests {
 
         let err = parse(response(answers)).unwrap_err().to_string();
 
-        assert!(err.contains("unknown option 'legal'"), "{err}");
+        assert!(err.contains("not offered"), "{err}");
+        assert!(!err.contains("legal"), "{err}");
     }
 
     #[test]

@@ -5,9 +5,16 @@ answer shape, and get probabilities back. Both providers use the same request an
 
 ```toml
 [dependencies]
-stdb-decision = "0.5.0"
+stdb-decision = "0.4.0"
 # or, for the table-backed workflow:
-# stdb-decision = { version = "0.5.0", features = ["queue"] }
+# stdb-decision = { version = "0.4.0", features = ["queue"] }
+```
+
+The latest published version is 0.4.0. To try the unreleased code, depend on this repository:
+
+```toml
+[dependencies]
+stdb-decision = { git = "https://github.com/rafaelGuerreiro/spacetimedb-libs", features = ["queue"] }
 ```
 
 ## Question types
@@ -327,9 +334,13 @@ ctx.request_decision_with_retry(triage_request(text), &ticket_id.to_string(), ""
 
 - `max_attempts` is 1 to 10. `delay_millis` is 2 seconds to 1 hour, counted from the start of one try to the start
   of the next.
-- Each try schedules the next one using the greater of `delay_millis` and the timeout returned by the credentials
-  function for that HTTP call. With the default 10-second timeout, a `delay_millis` of 5,000 schedules the next try
-  after 10 seconds.
+- Each try schedules the next one before its HTTP call, after the greater of `delay_millis` and the timeout returned by
+  the credentials function plus a 5-second margin for the host to start the call. With the default 10-second timeout,
+  a `delay_millis` of 5,000 schedules the next try after 15 seconds. That scheduled try is a lease: it starts only after
+  the earlier call has ended, and a try that settles after a later one started is ignored and writes nothing.
+- `max_attempts` and the delay give a planning estimate, not a wall-clock bound: the timeout raises the effective
+  delay, the scheduler can dispatch late, and a try that dies while the credentials function runs is recovered after
+  at least 185 seconds. The application deadline is the actual cutoff.
 - Tried again: no connection, a timeout, a rate limit (429), and provider-side errors (408 and 5xx).
 - Final on the first try: a rejected key or request (other 4xx), a key the credentials function can't supply, and an answer that doesn't parse.
 - SpacetimeDB deletes a scheduled row before its procedure starts. The request therefore lives in its own table
@@ -350,8 +361,8 @@ if it is still wanted.
 - **Dispatch off the tick or reducer.** A reducer cannot wait for HTTP, so queue the request (`request_decision`) or call a
   procedure, and return. The tick never blocks on the provider.
 - **Explicit deadlines.** Decide how old an answer may be before it is useless and store that deadline with your own
-  row. The per-try timeout bounds one call, and the retry policy bounds the total (`max_attempts` times the delay), so
-  pick a policy whose total fits inside the deadline.
+  row. The per-try timeout bounds one call, and `max_attempts` times the effective delay is a planning estimate of the
+  total, not a guarantee, so treat your deadline as the cutoff and pick a policy that usually fits inside it.
 - **Reject expired or superseded results by request id.** Keep the `request_id` that `request_decision` returned on the
   entity (or use the `tag`). When the result arrives, apply it only if the id is still the one the entity is waiting for
   and the deadline has not passed. A newer request replaces the stored id, so an older answer finds a different id and
@@ -386,10 +397,14 @@ STDB_DECISION_JEV_API_KEY="$YOUR_JEV_KEY" STDB_DECISION_OPENAI_API_KEY="$YOUR_OP
 - It needs `spacetime` and a running server (`local` unless `SPACETIME_SERVER` names another). Use a database name that
   you can throw away.
 - It builds the module without a key. A provider whose variable is not set in your shell is skipped.
-- The keys reach the module only through the app env (`spacetime publish --env-only`). The script never prints a key,
-  never writes one to disk and discards the output of `spacetime publish`. Do not run it with `set -x`.
+- The keys reach the module only through the app env (`spacetime publish --env-only`). The script takes the keys out of
+  its own environment first, publishes the binary with no key and no config file, and uploads only the key of the
+  provider it is testing. A trap removes the values on exit, interrupt or termination. It never prints a key, never
+  writes one to disk and discards the output of `spacetime publish`. Do not run it with `set -x`.
+- The module reports only the kinds of the answers or a fixed error category, and the script prints only those, so
+  text a provider sends back never reaches the terminal.
 - The rejected key and unreachable endpoint stages use an obviously fake key and a `.invalid` host, and the last step
-  removes those values. The refusal case asks about something the text cannot answer: a provider that answers anyway
+  removes those values. The refusal case asks about something the text cannot answer: a valid provider answer instead of a refusal
   is reported as a note, not a failure.
 - The first stage publishes with no keys and expects the `E404` that names the missing variable.
 

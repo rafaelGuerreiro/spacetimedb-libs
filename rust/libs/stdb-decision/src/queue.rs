@@ -15,6 +15,9 @@ const MAX_ATTEMPTS: u32 = 10;
 const MIN_RETRY_DELAY_MILLIS: u64 = 2_000;
 const MAX_RETRY_DELAY_MILLIS: u64 = 3_600_000;
 const DEFAULT_RETRY_DELAY_MILLIS: u64 = 10_000;
+/// Time allowed between the commit that schedules the next try and the moment the host starts the HTTP call. The
+/// host starts the call's timer only then, so the lease on a try has to outlast the timeout by this much.
+const LEASE_MARGIN: Duration = Duration::from_secs(5);
 
 /// How often a queued request is tried, and how long to wait between tries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, SpacetimeType)]
@@ -23,14 +26,21 @@ pub struct DecisionRetryV1 {
     pub max_attempts: u32,
     /// Wait between the start of one try and the start of the next, from 2 seconds to 1 hour.
     ///
-    /// Before each HTTP call, the queue schedules the next try using the greater of this delay and the timeout
-    /// returned by the credentials function for the current try ([`DecisionCredentials::timeout`]).
+    /// Before each HTTP call, the queue schedules the next try after the greater of this delay and the timeout
+    /// returned by the credentials function for the current try ([`DecisionCredentials::timeout`]) plus a
+    /// 5-second margin for the host to start the call. That is a lease: the next try starts only after it
+    /// expires, so the previous call has ended by then. A try that settles after the next one started is
+    /// ignored and writes nothing, so a request is never failed or completed by a try that no longer owns it.
+    ///
+    /// The retry settings give a planning estimate, not a wall-clock bound: the effective delay can be
+    /// longer than requested, scheduler dispatch can lag, and a try that dies while resolving credentials is
+    /// recovered after at least 185 seconds. Enforce the real cutoff with your own deadline.
     pub delay_millis: u64,
 }
 
 impl DecisionRetryV1 {
     /// One try. A try that never finishes still ends as a `Failed` outcome after the default delay of 10 seconds, or
-    /// after the per-try timeout when that is longer.
+    /// after the per-try timeout plus the 5-second margin when that is longer.
     pub const ONCE: Self = Self {
         max_attempts: 1,
         delay_millis: DEFAULT_RETRY_DELAY_MILLIS,
@@ -262,8 +272,14 @@ fn validate_queued(request: &DecisionRequestV1, tag: &str, credential_ref: &str,
     retry.validate()
 }
 
-fn floor_delay(delay_millis: u64, timeout: Duration) -> Duration {
-    Duration::from_millis(delay_millis).max(timeout)
+fn lease(delay_millis: u64, timeout: Duration) -> Duration {
+    Duration::from_millis(delay_millis).max(timeout + LEASE_MARGIN)
+}
+
+/// A try may write only while the request still carries the attempt number it started with. A later try bumps
+/// the number, and a finished request has no row.
+fn owns_try(current_attempts: Option<u32>, attempt: u32) -> bool {
+    current_attempts == Some(attempt)
 }
 
 fn key_query(provider: DecisionProviderV1, requester: Identity, credential_ref: &str) -> DecisionKeyQuery {
@@ -322,7 +338,7 @@ fn run(ctx: &mut ProcedureContext, request_id: u64) -> DbResult<()> {
         Step::Done => Ok(()),
         Step::Abandoned { attempts } => {
             let error = DbError::internal(format!("no answer after {attempts} tries; the last one did not finish"));
-            finish(ctx, request_id, DecisionOutcomeV1::Failed(error.to_string()))
+            finish(ctx, request_id, attempts, DecisionOutcomeV1::Failed(error.to_string()))
         },
         Step::Try {
             request,
@@ -338,7 +354,7 @@ fn run(ctx: &mut ProcedureContext, request_id: u64) -> DbResult<()> {
                     .map(|credentials| client::attempt(ctx, &credentials, &request))
                     .transpose()
             }) {
-            Ok(Some(response)) => finish(ctx, request_id, DecisionOutcomeV1::Succeeded(response)),
+            Ok(Some(response)) => finish(ctx, request_id, attempts, DecisionOutcomeV1::Succeeded(response)),
             Ok(None) => Ok(()),
             Err(failure) => {
                 log::warn!(
@@ -348,7 +364,7 @@ fn run(ctx: &mut ProcedureContext, request_id: u64) -> DbResult<()> {
                 );
                 match settle(&failure, attempts, max_attempts) {
                     Settlement::Retry => Ok(()),
-                    Settlement::Finish(outcome) => finish(ctx, request_id, outcome),
+                    Settlement::Finish(outcome) => finish(ctx, request_id, attempts, outcome),
                 }
             },
         },
@@ -391,7 +407,7 @@ fn begin_attempt(ctx: &ReducerContext, request_id: u64) -> DbResult<Step> {
     let recovery_id = schedule_attempt(
         ctx,
         request_id,
-        floor_delay(queued.retry.delay_millis, crate::credentials::MAX_TIMEOUT),
+        lease(queued.retry.delay_millis, crate::credentials::MAX_TIMEOUT),
     )?;
 
     Ok(Step::Try {
@@ -409,7 +425,8 @@ fn attempt_query(queued: &StdbDecisionRequestV1) -> DecisionKeyQuery {
 }
 
 /// Replace the recovery attempt only after the credentials function returns, so a panic in the hook leaves the
-/// recovery attempt scheduled. If it already fired, this procedure no longer owns the try.
+/// recovery attempt scheduled. If it already fired, this procedure no longer owns the try. The new one is the lease
+/// on the HTTP call that follows this commit.
 fn prepare_call(
     ctx: &ReducerContext,
     query: &DecisionKeyQuery,
@@ -422,15 +439,15 @@ fn prepare_call(
     }
 
     let credentials = attempt_credentials(ctx, query)?;
-    schedule_attempt(ctx, request_id, floor_delay(delay_millis, credentials.timeout_value()))
+    schedule_attempt(ctx, request_id, lease(delay_millis, credentials.timeout_value()))
         .map_err(client::Failure::permanent)?;
     Ok(Some(credentials))
 }
 
-fn finish(ctx: &mut ProcedureContext, request_id: u64, outcome: DecisionOutcomeV1) -> DbResult<()> {
+fn finish(ctx: &mut ProcedureContext, request_id: u64, attempt: u32, outcome: DecisionOutcomeV1) -> DbResult<()> {
     let completed_at = ctx.timestamp;
     // The result is saved in its own transaction, before the handler runs, so a failing handler can't lose it.
-    let Some(completed) = ctx.try_with_tx(|tx| save_result(tx, request_id, &outcome, completed_at))? else {
+    let Some(completed) = ctx.try_with_tx(|tx| save_result(tx, request_id, attempt, &outcome, completed_at))? else {
         return Ok(());
     };
 
@@ -438,17 +455,21 @@ fn finish(ctx: &mut ProcedureContext, request_id: u64, outcome: DecisionOutcomeV
         .map_internal_ctx(format!("the handler of decision request {request_id} failed"))
 }
 
-/// Moves the request to the result table. Returns `None` when another try already did, so the handler
-/// runs once per request.
+/// Moves the request to the result table. Returns `None` when another try already did or a later try owns the
+/// request, so the handler runs once per request and a stale try writes nothing.
 fn save_result(
     ctx: &ReducerContext,
     request_id: u64,
+    attempt: u32,
     outcome: &DecisionOutcomeV1,
     completed_at: Timestamp,
 ) -> DbResult<Option<DecisionCompletedV1>> {
     let Some(queued) = ctx.db.stdb_decision_request_v1().request_id().find(request_id) else {
         return Ok(None);
     };
+    if !owns_try(Some(queued.attempts), attempt) {
+        return Ok(None);
+    }
     ctx.db.stdb_decision_request_v1().request_id().delete(request_id);
 
     let result = ctx
@@ -541,11 +562,39 @@ mod tests {
     }
 
     #[test]
-    fn a_delay_shorter_than_the_timeout_is_raised_to_it_and_a_longer_one_is_kept() {
+    fn a_delay_shorter_than_the_timeout_and_margin_is_raised_to_them_and_a_longer_one_is_kept() {
         let timeout = Duration::from_micros(30_000_500);
 
-        assert_eq!(floor_delay(5_000, timeout), timeout);
-        assert_eq!(floor_delay(60_000, timeout), Duration::from_secs(60));
+        assert_eq!(lease(5_000, timeout), timeout + LEASE_MARGIN);
+        assert_eq!(lease(60_000, timeout), Duration::from_secs(60));
+    }
+
+    #[test]
+    fn the_watchdog_cannot_fire_before_a_call_that_the_host_starts_late_has_ended() {
+        let default_timeout = Duration::from_secs(10);
+        for (delay_millis, timeout) in [
+            (DEFAULT_RETRY_DELAY_MILLIS, default_timeout),
+            (MIN_RETRY_DELAY_MILLIS, default_timeout),
+            (5_000, Duration::from_secs(180)),
+        ] {
+            let prepared_at = Duration::ZERO;
+            let http_started_at = prepared_at + LEASE_MARGIN;
+            let http_ends_at = http_started_at + timeout;
+
+            let watchdog_fires_at = prepared_at + lease(delay_millis, timeout);
+
+            assert!(
+                watchdog_fires_at >= http_ends_at,
+                "delay {delay_millis} ms, timeout {timeout:?}: watchdog at {watchdog_fires_at:?}, call ends at {http_ends_at:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_try_that_settles_after_a_later_try_started_or_after_the_request_ended_owns_nothing() {
+        assert!(owns_try(Some(1), 1));
+        assert!(!owns_try(Some(2), 1), "the watchdog already started the next try");
+        assert!(!owns_try(None, 1), "the request already has its result");
     }
 
     #[test]

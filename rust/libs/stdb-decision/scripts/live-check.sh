@@ -12,10 +12,25 @@ cases=(predicate choice score refusal all)
 providers=(jev openai)
 failures=0
 
+jev_key="${STDB_DECISION_JEV_API_KEY:-}"
+openai_key="${STDB_DECISION_OPENAI_API_KEY:-}"
+unset STDB_DECISION_JEV_API_KEY STDB_DECISION_OPENAI_API_KEY STDB_DECISION_LIVE_ENDPOINT_URL
+
+workdir="$(mktemp -d)"
+published=0
+cleaned=0
+
 key_name() {
   case "$1" in
     jev) echo STDB_DECISION_JEV_API_KEY ;;
     openai) echo STDB_DECISION_OPENAI_API_KEY ;;
+  esac
+}
+
+real_key() {
+  case "$1" in
+    jev) echo "$jev_key" ;;
+    openai) echo "$openai_key" ;;
   esac
 }
 
@@ -26,34 +41,58 @@ provider_arg() {
   esac
 }
 
-has_key() {
-  local name
-  name="$(key_name "$1")"
-  [ -n "${!name:-}" ]
+expected_kinds() {
+  case "$1" in
+    predicate | refusal) echo predicate ;;
+    choice) echo choice ;;
+    score) echo score ;;
+    all) echo predicate,choice,score ;;
+  esac
 }
 
+cli() {
+  (cd "$workdir" && spacetime "$@")
+}
+
+set_env() {
+  (
+    cd "$workdir" || exit 1
+    if [ "$#" -gt 0 ]; then
+      export "$@"
+    fi
+    spacetime publish -s "$server" --no-config --env-only --replace-env -y "$database"
+  ) >/dev/null 2>&1
+}
+
+clear_env() {
+  set_env
+}
+
+cleanup() {
+  [ "$cleaned" -eq 1 ] && return
+  cleaned=1
+  if [ "$published" -eq 1 ] && ! clear_env; then
+    echo "WARN  could not remove the values from $database; remove them with: spacetime publish -s $server --no-config --env-only --replace-env -y $database" >&2
+  fi
+  rm -rf "$workdir"
+}
+
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
 publish_module() {
-  if ! spacetime publish -s "$server" --bin-path "$wasm" -y "$database" >/dev/null 2>&1; then
+  if ! cli publish -s "$server" --no-config --bin-path "$wasm" -y "$database" >/dev/null 2>&1; then
     echo "FAIL  publish did not succeed" >&2
     exit 1
   fi
+  published=1
 }
 
 apply_env() {
-  local label="$1" jev="$2" openai="$3" endpoint="$4"
-  local -a sets=() unsets=() flags=()
-  local pair name value
-  for pair in "STDB_DECISION_JEV_API_KEY=$jev" "STDB_DECISION_OPENAI_API_KEY=$openai" \
-    "STDB_DECISION_LIVE_ENDPOINT_URL=$endpoint"; do
-    name="${pair%%=*}"
-    value="${pair#*=}"
-    case "$value" in
-      -) unsets+=("-u" "$name"); flags+=("--unset-env" "$name") ;;
-      keep) ;;
-      *) sets+=("$name=$value") ;;
-    esac
-  done
-  if ! env "${unsets[@]}" "${sets[@]}" spacetime publish -s "$server" --env-only "${flags[@]}" -y "$database" >/dev/null 2>&1; then
+  local label="$1"
+  shift
+  if ! set_env "$@"; then
     echo "FAIL  env update ($label) did not succeed" >&2
     exit 1
   fi
@@ -66,21 +105,61 @@ now_millis() {
 probe() {
   local provider="$1" case_name="$2" start end output
   start="$(now_millis)"
-  output="$(spacetime call -s "$server" "$database" live_probe "$(provider_arg "$provider")" "\"$case_name\"" 2>&1)"
+  output="$(cli call -s "$server" "$database" live_probe "$(provider_arg "$provider")" "\"$case_name\"" 2>&1)"
+  PROBE_STATUS=$?
   end="$(now_millis)"
   PROBE_MILLIS=$((end - start))
-  PROBE_OUTPUT="$output"
+  PROBE_KIND=unrecognized
+  PROBE_DETAIL=""
+  if [[ "$output" =~ answers=([a-z,]+) ]]; then
+    PROBE_KIND=answers
+    PROBE_DETAIL="${BASH_REMATCH[1]}"
+  elif [[ "$output" =~ category=(missing-key|rejected|unreachable|rate-limited|provider-error|invalid-request|invalid-response|failed) ]]; then
+    PROBE_KIND=category
+    PROBE_DETAIL="${BASH_REMATCH[1]}"
+  fi
 }
 
-expect() {
-  local provider="$1" case_name="$2" needle="$3" label="$4"
-  probe "$provider" "$case_name"
-  if [ -n "$needle" ] && [[ "$PROBE_OUTPUT" != *"$needle"* ]]; then
-    echo "FAIL  $label ($provider/$case_name, ${PROBE_MILLIS} ms): expected \"$needle\", got: $PROBE_OUTPUT"
-    failures=$((failures + 1))
+pass() {
+  echo "ok    $1 (${PROBE_MILLIS} ms)"
+}
+
+fail() {
+  echo "FAIL  $1 (${PROBE_MILLIS} ms)"
+  failures=$((failures + 1))
+}
+
+expect_category() {
+  local provider="$1" expected="$2" label="$3"
+  probe "$provider" predicate
+  if [ "$PROBE_KIND" = category ] && [ "$PROBE_DETAIL" = "$expected" ]; then
+    pass "$label ($provider): $expected"
     return
   fi
-  echo "ok    $label ($provider/$case_name, ${PROBE_MILLIS} ms): $PROBE_OUTPUT"
+  fail "$label ($provider): expected category $expected, got $PROBE_KIND ${PROBE_DETAIL:-(exit $PROBE_STATUS)}"
+}
+
+expect_answers() {
+  local provider="$1" case_name="$2" expected
+  expected="$(expected_kinds "$case_name")"
+  probe "$provider" "$case_name"
+  if [ "$PROBE_KIND" != answers ] || [ "$PROBE_STATUS" -ne 0 ]; then
+    fail "$provider/$case_name: expected answers, got $PROBE_KIND ${PROBE_DETAIL:-(exit $PROBE_STATUS)}"
+    return
+  fi
+  if [ "$PROBE_DETAIL" = "$expected" ]; then
+    pass "$provider/$case_name: $PROBE_DETAIL"
+    return
+  fi
+  if [ "$case_name" = refusal ] && [ "$PROBE_DETAIL" = refusal ]; then
+    pass "$provider/$case_name: refused"
+    return
+  fi
+  if [ "$case_name" = refusal ] && [ "$PROBE_DETAIL" = predicate ]; then
+    echo "note  refusal ($provider/refusal, ${PROBE_MILLIS} ms): the provider answered instead of refusing"
+    return
+  fi
+  fail "$provider/$case_name: expected answers $expected, got $PROBE_DETAIL"
 }
 
 if [ ! -f "$wasm" ]; then
@@ -93,48 +172,43 @@ fi
 
 echo "== no key =="
 publish_module
-apply_env "no keys" - - -
+apply_env "no keys"
 for provider in "${providers[@]}"; do
-  expect "$provider" predicate "is not set; set it when you publish" "missing key is reported by name"
+  expect_category "$provider" missing-key "missing key is reported"
 done
 
 echo "== real keys =="
 for provider in "${providers[@]}"; do
-  if ! has_key "$provider"; then
+  key="$(real_key "$provider")"
+  if [ -z "$key" ]; then
     echo "skip  $provider: $(key_name "$provider") is not set in this shell"
     continue
   fi
-  apply_env "$provider key" keep keep -
+  apply_env "$provider key" "$(key_name "$provider")=$key"
   for case_name in "${cases[@]}"; do
-    probe "$provider" "$case_name"
-    if [ "$case_name" = refusal ] && [[ "$PROBE_OUTPUT" != *"=refusal"* ]]; then
-      echo "note  refusal ($provider/refusal, ${PROBE_MILLIS} ms): the provider answered instead of refusing: $PROBE_OUTPUT"
-      continue
-    fi
-    if [[ "$PROBE_OUTPUT" == *"E4"* || "$PROBE_OUTPUT" == *"E5"* || "$PROBE_OUTPUT" == *rror* ]]; then
-      echo "FAIL  $provider/$case_name (${PROBE_MILLIS} ms): $PROBE_OUTPUT"
-      failures=$((failures + 1))
-      continue
-    fi
-    echo "ok    $provider/$case_name (${PROBE_MILLIS} ms): $PROBE_OUTPUT"
+    expect_answers "$provider" "$case_name"
   done
+  clear_env || {
+    echo "FAIL  could not remove the $provider key" >&2
+    exit 1
+  }
 done
 
 echo "== rejected key =="
-apply_env "fake keys" "$fake_key" "$fake_key" -
 for provider in "${providers[@]}"; do
-  expect "$provider" predicate "returned status 4" "a fake key is rejected with a 4xx status"
+  apply_env "fake $provider key" "$(key_name "$provider")=$fake_key"
+  expect_category "$provider" rejected "a fake key is rejected with a 4xx status"
 done
 
 echo "== unreachable endpoint =="
-apply_env "fake endpoint" "$fake_key" "$fake_key" "$fake_endpoint"
 for provider in "${providers[@]}"; do
-  expect "$provider" predicate "failed" "an unreachable endpoint fails the call"
+  apply_env "fake endpoint" "$(key_name "$provider")=$fake_key" "STDB_DECISION_LIVE_ENDPOINT_URL=$fake_endpoint"
+  expect_category "$provider" unreachable "an unreachable endpoint fails the call"
 done
 
 echo "== cleanup =="
-apply_env "remove the fake values" - - -
-echo "removed the fake values; the database $database is kept, delete it with: spacetime delete -s $server $database"
+cleanup
+echo "removed the values; the database $database is kept, delete it with: spacetime delete -s $server $database"
 
 if [ "$failures" -gt 0 ]; then
   echo "$failures check(s) failed" >&2

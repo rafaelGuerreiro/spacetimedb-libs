@@ -18,7 +18,7 @@ pub(crate) fn check_answer(
         },
         (DecisionQuestionKindV1::Choice(choices), DecisionAnswerV1::Choice(answer)) => {
             if !choices.iter().any(|choice| choice.value == answer.choice) {
-                return Err(invalid(label, name, format!("selected unknown option '{}'", answer.choice)));
+                return Err(invalid(label, name, "selected an option that was not offered".to_string()));
             }
             check_optional_probability(label, name, answer.confidence)?;
             answer
@@ -58,6 +58,22 @@ fn check_probability(label: &str, name: &str, value: f64) -> DbResult<()> {
         return Ok(());
     }
     Err(invalid(label, name, format!("reported probability {value} outside 0..=1")))
+}
+
+/// Describes a malformed body without quoting it: the parser's own message can repeat provider text, which could be a
+/// credential the provider echoed back.
+pub(crate) fn parse_failure(label: &str, err: &serde_json::Error) -> DbError {
+    let category = match err.classify() {
+        serde_json::error::Category::Io => "unreadable body",
+        serde_json::error::Category::Syntax => "invalid syntax",
+        serde_json::error::Category::Data => "unexpected shape",
+        serde_json::error::Category::Eof => "truncated body",
+    };
+    DbError::internal(format!(
+        "failed to parse {label} response: {category} at line {} column {}",
+        err.line(),
+        err.column()
+    ))
 }
 
 fn invalid(label: &str, name: &str, reason: String) -> DbError {
@@ -155,7 +171,8 @@ mod tests {
     fn rejects_an_option_that_was_not_offered() {
         let err = check(1, &choice("legal", 1.0)).unwrap_err().to_string();
 
-        assert!(err.contains("selected unknown option 'legal'"), "{err}");
+        assert!(err.contains("selected an option that was not offered"), "{err}");
+        assert!(!err.contains("legal"), "{err}");
     }
 
     #[test]
