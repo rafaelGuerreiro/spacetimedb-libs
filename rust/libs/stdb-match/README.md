@@ -164,8 +164,8 @@ fn route(ctx: &ReducerContext, dispatch: &Dispatch<'_>) -> DbResult<()> {
   depends on the route accepting the end event.
 - Rewards and other writes you make in the route are atomic with the change.
 - A scheduled transition (a turn timeout or a grace forfeit) runs in a reducer the scheduler calls. If your route fails
-  there, the deadline row stays and fires again one interval later, so a match never freezes. A route that never stops
-  failing logs an error every interval until it is fixed, and `abort` ends the match by hand.
+  there, the deadline row stays and fires again one interval later, so a match never freezes. The SpacetimeDB host logs
+  each failed attempt, and `abort` ends the match by hand.
 
 ## Tables, reducers and views
 

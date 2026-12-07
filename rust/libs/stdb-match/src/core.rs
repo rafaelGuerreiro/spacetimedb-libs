@@ -30,21 +30,6 @@ pub(crate) struct Effects {
     pub(crate) delete_match: bool,
 }
 
-/// Whether a player's presence changed when a connection came or went.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PresenceChange {
-    Online,
-    Offline,
-}
-
-pub(crate) fn connected(other_connections: usize) -> Option<PresenceChange> {
-    (other_connections == 0).then_some(PresenceChange::Online)
-}
-
-pub(crate) fn disconnected(remaining_connections: usize) -> Option<PresenceChange> {
-    (remaining_connections == 0).then_some(PresenceChange::Offline)
-}
-
 /// Whether the transition ended the match. A deleted lobby counts, because its in-memory state is still `Open`.
 pub(crate) fn ended(session: &Session, effects: &Effects) -> bool {
     effects.delete_match || session.m.state == MatchStateV1::Ended
@@ -1029,29 +1014,6 @@ mod tests {
             effects.deadlines.first().map(|(interval, _)| *interval),
             Some(Duration::from_secs(1))
         );
-    }
-
-    #[test]
-    fn a_player_stays_online_while_any_connection_remains() {
-        let mut open = Vec::new();
-        let mut apply = |connect: Option<u8>, drop: Option<u8>| {
-            if let Some(id) = connect {
-                let change = connected(open.len());
-                open.push(id);
-                return change;
-            }
-            open.retain(|id| Some(*id) != drop);
-            disconnected(open.len())
-        };
-
-        assert_eq!(apply(Some(1), None), Some(PresenceChange::Online));
-        assert_eq!(apply(Some(2), None), None);
-        assert_eq!(apply(None, Some(1)), None);
-        assert_eq!(apply(None, Some(2)), Some(PresenceChange::Offline));
-
-        assert_eq!(apply(Some(3), None), Some(PresenceChange::Online));
-        assert_eq!(apply(None, Some(3)), Some(PresenceChange::Offline));
-        assert_eq!(apply(Some(4), None), Some(PresenceChange::Online));
     }
 
     #[test]

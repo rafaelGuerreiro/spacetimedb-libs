@@ -2,7 +2,7 @@ use crate::{
     DeadlineKindV1, LeaveOutcome, MatchChangeV1, MatchEventV1, MatchId, MatchRulesV1, MatchStateV1, ParticipantId, Ranking,
     SeatOrder, StdbMatchCodeV1, StdbMatchIntervalDeadlineV1, StdbMatchMembershipV1, StdbMatchPresenceV1, StdbMatchTicketV1,
     TurnOutcome, VisibilityV1,
-    core::{self, Effects, PresenceChange, Session},
+    core::{self, Effects, Session},
     stdb_match_code_v1, stdb_match_interval_deadline_v1, stdb_match_membership_v1, stdb_match_participant_v1,
     stdb_match_presence_v1, stdb_match_ticket_v1, stdb_match_turn_v1, stdb_match_v1,
     types::validate_mode,
@@ -237,7 +237,7 @@ impl MatchService<'_> {
         presence
             .try_insert(StdbMatchPresenceV1 { connection_id, player })
             .map_internal_ctx(format!("failed to record connection {connection_id}"))?;
-        if core::connected(others) != Some(PresenceChange::Online) {
+        if others != 0 {
             return Ok(());
         }
         let Some(membership) = self.membership(player).filter(|row| row.active) else {
@@ -261,7 +261,7 @@ impl MatchService<'_> {
             .ok_or_else(|| DbError::internal("client_disconnected ran without a connection id"))?;
         let presence = self.ctx.db.stdb_match_presence_v1();
         presence.connection_id().delete(connection_id);
-        if core::disconnected(presence.player().filter(player).count()) != Some(PresenceChange::Offline) {
+        if presence.player().filter(player).count() != 0 {
             return Ok(());
         }
         self.drop_ticket(player);
