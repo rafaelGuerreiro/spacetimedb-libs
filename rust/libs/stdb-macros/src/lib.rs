@@ -190,7 +190,7 @@ fn check_credentials_signature(item: &ItemFn) -> Result<()> {
     if sig.inputs.len() != 2 {
         return Err(syn::Error::new(
             sig.paren_token.span.join(),
-            "a credentials function takes `(env: &Environment, provider: DecisionProviderV1)`",
+            "a credentials function takes `(ctx: &ReducerContext, query: &DecisionKeyQuery)`",
         ));
     }
     if matches!(sig.output, ReturnType::Default) {
@@ -208,8 +208,8 @@ fn expand_credentials(args: TokenStream2, item: ItemFn) -> Result<TokenStream2> 
     }
     check_credentials_signature(&item)?;
     let name = &item.sig.ident;
-    let env = Ident::new("env", Span::mixed_site());
-    let provider = Ident::new("provider", Span::mixed_site());
+    let ctx = Ident::new("ctx", Span::mixed_site());
+    let query = Ident::new("query", Span::mixed_site());
 
     Ok(quote! {
         #item
@@ -217,10 +217,10 @@ fn expand_credentials(args: TokenStream2, item: ItemFn) -> Result<TokenStream2> 
         #[cfg(target_arch = "wasm32")]
         #[unsafe(no_mangle)]
         fn __stdb_decision_credentials_v1(
-            #env: &::stdb_decision::__private::Environment,
-            #provider: ::stdb_decision::DecisionProviderV1,
+            #ctx: &::stdb_decision::__private::ReducerContext,
+            #query: &::stdb_decision::DecisionKeyQuery,
         ) -> ::stdb_decision::__private::DbResult<::stdb_decision::DecisionCredentials> {
-            #name(#env, #provider)
+            #name(#ctx, #query)
         }
 
         const _: ::stdb_decision::CredentialsHook = #name;
@@ -322,7 +322,7 @@ mod tests {
             (quote! { fn k<T>(a: &A, b: B) -> R {} }, "cannot be generic"),
             (quote! { fn k(a: &A, b: B) -> R where A: X {} }, "cannot be generic"),
             (quote! { fn k(&self, b: B) -> R {} }, "cannot take `self`"),
-            (quote! { fn k(a: &A) -> R {} }, "takes `(env"),
+            (quote! { fn k(a: &A) -> R {} }, "takes `(ctx"),
             (quote! { fn k(a: &A, b: B) {} }, "must return `DbResult<DecisionCredentials>`"),
         ];
         for (item, expected) in cases {

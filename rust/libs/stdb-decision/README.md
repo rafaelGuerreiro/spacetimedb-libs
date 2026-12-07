@@ -95,22 +95,95 @@ fn credentials_for(env: &Environment, provider: DecisionProviderV1) -> DbResult<
 ### The credentials function (feature `queue`)
 
 A queued request runs later, in a scheduled procedure that has no caller to read the key from. Mark one function with
-`#[stdb_decision::credentials]` and the crate calls it whenever it needs the key. Use the same `credentials_for` as
-above:
+`#[stdb_decision::credentials]` and the crate calls it whenever it needs the key:
 
 ```rust
 #[stdb_decision::credentials]
-fn credentials_for(env: &Environment, provider: DecisionProviderV1) -> DbResult<DecisionCredentials> {
-    // as above
+fn credentials_for(ctx: &ReducerContext, query: &DecisionKeyQuery) -> DbResult<DecisionCredentials> {
+    // find the key, build the credentials
 }
 ```
 
-- `request_decision` calls it when the request is queued, so a missing key fails in the reducer that asked.
-- The scheduled procedure calls it again before each try, so a rotated key is used by the next try. If it fails then,
-  the request ends as `Failed` with that error.
-- The key is never written to a table, including the queued request.
+`DecisionKeyQuery` holds `provider`, `requester` (the identity that queued the request) and `credential_ref` (the text
+the caller passed to `request_decision`, such as `"user"`, `"team:42"` or `"system"`; empty means the app's default).
+It holds nothing secret. The function can read `ctx.env` and the module's own tables.
+
+- `request_decision` calls it when the request is queued, with the reducer's own `ctx`, so a missing key fails in
+  the reducer that asked.
+- The scheduled procedure calls it again before each try, inside a transaction. A rotated key is used by the next try.
+  A key that was deleted in the meantime ends the request as `Failed` with the error the function returned, unless
+  the function falls back to another key. The crate caches nothing.
+- The function only reads. In a scheduled try its transaction commits, so a write there would be saved.
+- `ctx.sender()` is the module itself in a scheduled try. Use `query.requester` to know who asked, never `ctx.sender()`.
+- The key is never written to a table of the crate. The queued request keeps `requester` and `credential_ref` only.
 - No function is a link error (`undefined symbol: __stdb_decision_credentials_v1`). Two are rejected on wasm.
 - Native tests call `stdb_decision::set_native_credentials(Some(credentials_for))`.
+
+Pick the shape that fits your app.
+
+**System keys only.** Ignore the query and read the env, as in `credentials_for` above:
+
+```rust
+#[stdb_decision::credentials]
+fn credentials_for(ctx: &ReducerContext, query: &DecisionKeyQuery) -> DbResult<DecisionCredentials> {
+    match query.provider {
+        DecisionProviderV1::Jev => DecisionCredentials::require("STDB_DECISION_JEV_API_KEY", ctx.env.STDB_DECISION_JEV_API_KEY()),
+        DecisionProviderV1::OpenAi => {
+            DecisionCredentials::require("STDB_DECISION_OPENAI_API_KEY", ctx.env.STDB_DECISION_OPENAI_API_KEY())
+        },
+    }
+}
+```
+
+**Users bring their own key.** The app keeps the keys in a private table and sets them through an authorized reducer:
+
+```rust
+#[table(accessor = user_api_key_v1, name = "user_api_key_v1", private)]
+pub struct UserApiKeyV1 {
+    #[primary_key]
+    pub owner: Identity,
+    pub provider: DecisionProviderV1,
+    pub api_key: String,
+}
+
+#[stdb_decision::credentials]
+fn credentials_for(ctx: &ReducerContext, query: &DecisionKeyQuery) -> DbResult<DecisionCredentials> {
+    let Some(row) = ctx.db.user_api_key_v1().owner().find(query.requester) else {
+        return Err(DbError::NotFound("register your API key first".to_string()));
+    };
+    DecisionCredentials::new(row.api_key)
+}
+```
+
+(One row per owner keeps the sketch short. Use a composite key or an index on `owner` if a user has a key per provider.)
+
+**Both: the user's key, else the system key.** A `credential_ref` of `"system"` forces the env key:
+
+```rust
+#[stdb_decision::credentials]
+fn credentials_for(ctx: &ReducerContext, query: &DecisionKeyQuery) -> DbResult<DecisionCredentials> {
+    let user_key = (query.credential_ref != "system")
+        .then(|| ctx.db.user_api_key_v1().owner().find(query.requester))
+        .flatten()
+        .map(|row| row.api_key);
+    if let Some(api_key) = user_key {
+        return DecisionCredentials::new(api_key);
+    }
+    DecisionCredentials::require("STDB_DECISION_OPENAI_API_KEY", ctx.env.STDB_DECISION_OPENAI_API_KEY())
+}
+```
+
+Queue with `ctx.request_decision(request, &tag, "system")`, or with `""` for the default. The
+[queue example](https://github.com/rafaelGuerreiro/spacetimedb-libs/blob/master/rust/examples/decision-queue/src/lib.rs)
+runs this shape.
+
+If you keep keys in your own table:
+
+- Keep the table `private` and give it no view, so no client can subscribe to it.
+- Set it only through a reducer that checks who calls it. A caller must only be able to write their own row, or an
+  admin must write it.
+- Never log a key and never return it from a reducer, procedure or view.
+- Keys in a table are stored in plaintext, like env values: whoever can read private tables can read them.
 
 ## How to set the keys
 
@@ -137,7 +210,10 @@ STDB_DECISION_OPENAI_API_KEY="$OPENAI_KEY_FROM_YOUR_VAULT" spacetime publish my-
 
 Earlier versions kept the key in the private table `stdb_decision_token_v1`, set with `register_decision_token`.
 That table, `DecisionTokenExt`, `decide_with_api_key` and the table-backed `decide` are gone. `decide` now takes
-credentials: `ctx.decide(&credentials, &request)`.
+credentials: `ctx.decide(&credentials, &request)`. With feature `queue`, `request_decision` and
+`request_decision_with_retry` take a `credential_ref` argument (pass `""` for none), and the module needs a
+`#[stdb_decision::credentials]` function. `stdb_decision_request_v1` gains a `credential_ref` column with an empty
+default, which the publish adds to existing rows.
 
 The upgrade removes tables, and on SpacetimeDB 2.17 an in-place publish that removes a table that still has rows is
 blocked. Two old tables can hold rows:
@@ -182,7 +258,7 @@ use stdb_decision::{DecisionCompletedV1, DecisionQueueExt, DecisionOutcomeV1};
 fn open_ticket(ctx: &ReducerContext, text: String) -> DbResult<()> {
     let ticket_id = insert_ticket(ctx, &text)?;
     // `tag` comes back in the handler. Use it to find your row.
-    ctx.request_decision(triage_request(text), &ticket_id.to_string())?;
+    ctx.request_decision(triage_request(text), &ticket_id.to_string(), "")?;
     Ok(())
 }
 ```
@@ -211,7 +287,7 @@ fn on_decision(ctx: &ReducerContext, done: &DecisionCompletedV1) -> DbResult<()>
 
 - The feature is opt-in because it needs a `#[stdb_signal::route]` function and a `#[stdb_decision::credentials]`
   function in the module. Without a route, a module that uses it fails to link (`undefined symbol: __stdb_signal_dispatch_v1`).
-- `request_decision` fails right away if the request is invalid or the credentials function fails, for example with `E404` because the key is not set.
+- `request_decision` fails right away if the request is invalid (`credential_ref` is 0 to 128 characters) or the credentials function fails, for example with `E404` because the key is not set.
 - A provider or network failure is not lost: it is saved as `DecisionOutcomeV1::Failed` and the handler runs.
 - The handler runs once per request. The result stays in `stdb_decision_result_v1`: delete the row when you have
   used it.
@@ -224,7 +300,7 @@ fn on_decision(ctx: &ReducerContext, done: &DecisionCompletedV1) -> DbResult<()>
 use stdb_decision::DecisionRetryV1;
 
 let retry = DecisionRetryV1 { max_attempts: 3, delay_millis: 5_000 };
-ctx.request_decision_with_retry(triage_request(text), &ticket_id.to_string(), retry)?;
+ctx.request_decision_with_retry(triage_request(text), &ticket_id.to_string(), "", retry)?;
 ```
 
 - `max_attempts` is 1 to 10. `delay_millis` is 2 seconds to 1 hour, counted from the start of one try to the start
@@ -244,7 +320,7 @@ data a client must not see, so expose what clients need through your own view (s
 
 | Name | Kind | Feature | Purpose |
 |---|---|---|---|
-| `stdb_decision_request_v1` | private table | `queue` | requests that have no outcome yet |
+| `stdb_decision_request_v1` | private table | `queue` | requests that have no outcome yet (the requester and the `credential_ref`, never a key) |
 | `stdb_decision_attempt_v1` | private scheduled table | `queue` | one row per scheduled try |
 | `stdb_decision_result_v1` | private table | `queue` | outcome of each request |
 | `stdb_decision_attempt_run_v1` | scheduled procedure | `queue` | calls the provider, saves the result, emits the signal; clients can't call it |

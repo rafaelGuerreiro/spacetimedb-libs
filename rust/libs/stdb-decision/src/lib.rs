@@ -4,9 +4,9 @@
 //! yes/no probability, one choice out of several, or a score on ordered levels. Both providers take
 //! the same [`DecisionRequestV1`] and return the same [`DecisionResponseV1`].
 //!
-//! The API keys live in the module's environment (`spacetimedb::env`), not in a table. Your module declares the
-//! variables, reads them and hands the crate a [`DecisionCredentials`] for each call. The crate never reads the
-//! environment itself and never stores a key.
+//! The crate never stores a key and never reads the environment itself. Your module finds the key, in its
+//! environment (`spacetimedb::env`), in a private table of its own, or in both, and hands the crate a
+//! [`DecisionCredentials`] for each call.
 //!
 //! There are two ways to ask:
 //!
@@ -18,7 +18,7 @@
 //!    [`DecisionQueueExt::request_decision_with_retry`], a try that fails in a way that can pass is
 //!    repeated. This workflow needs a `#[stdb_signal::route]` function and a `#[stdb_decision::credentials]` function
 //!    in the module, which is why it is opt-in. The credentials function is how the scheduled procedure gets the key
-//!    later, since no table holds it.
+//!    later, since no table of the crate holds it.
 //!
 //! All tables are private and the crate has no views: requests and results can hold text that your
 //! module built from data a client must not see. Expose what clients need through your own view.
@@ -40,10 +40,10 @@ mod queue;
 
 pub use client::DecisionProcedureExt;
 pub use credentials::DecisionCredentials;
-#[cfg(feature = "queue")]
-pub use hook::CredentialsHook;
 #[cfg(all(feature = "queue", not(target_arch = "wasm32")))]
 pub use hook::set_native_credentials;
+#[cfg(feature = "queue")]
+pub use hook::{CredentialsHook, DecisionKeyQuery};
 #[cfg(feature = "queue")]
 pub use queue::{
     DecisionCompletedV1, DecisionOutcomeV1, DecisionQueueExt, DecisionRetryV1, StdbDecisionAttemptV1, StdbDecisionRequestV1,
@@ -60,22 +60,26 @@ pub use types::{
 /// in the crate that builds the module, the way `#[reducer]` marks a reducer.
 ///
 /// The function must have the shape of [`CredentialsHook`]:
-/// `fn(&Environment, DecisionProviderV1) -> DbResult<DecisionCredentials>`. It cannot be `async`, generic or a
+/// `fn(&ReducerContext, &DecisionKeyQuery) -> DbResult<DecisionCredentials>`. It cannot be `async`, generic or a
 /// method. A missing function is a link error, not a runtime surprise.
 ///
 /// [`DecisionQueueExt::request_decision`] calls it when the request is queued, so a missing key fails in the
-/// caller's reducer, and the scheduled procedure calls it again before every try. The key is never written to a table.
+/// caller's reducer, and the scheduled procedure calls it again before every try, inside a transaction. The function
+/// only reads: it can look at `ctx.env` and at the module's own tables, and a write there would be committed. The
+/// key is never written to a table of the crate.
+///
+/// In a scheduled try `ctx.sender()` is the module, so use [`DecisionKeyQuery::requester`] to know who asked.
 ///
 /// The expansion names `::stdb_decision`, so depend on the crate under its own name.
 ///
 /// ```
-/// use spacetimedb::Environment;
-/// use stdb_decision::{DecisionCredentials, DecisionProviderV1};
+/// use spacetimedb::ReducerContext;
+/// use stdb_decision::{DecisionCredentials, DecisionKeyQuery};
 /// use stdb_error::DbResult;
 ///
 /// #[stdb_decision::credentials]
-/// fn keys(env: &Environment, provider: DecisionProviderV1) -> DbResult<DecisionCredentials> {
-///     let _ = (env, provider);
+/// fn keys(ctx: &ReducerContext, query: &DecisionKeyQuery) -> DbResult<DecisionCredentials> {
+///     let _ = (ctx, query);
 ///     DecisionCredentials::new("sk-example")
 /// }
 /// ```
@@ -83,12 +87,12 @@ pub use types::{
 /// A wrong signature is a compile error on the offending part:
 ///
 /// ```compile_fail
-/// use spacetimedb::Environment;
-/// use stdb_decision::{DecisionCredentials, DecisionProviderV1};
+/// use spacetimedb::ReducerContext;
+/// use stdb_decision::DecisionCredentials;
 /// use stdb_error::DbResult;
 ///
 /// #[stdb_decision::credentials]
-/// fn keys(env: &Environment) -> DbResult<DecisionCredentials> {
+/// fn keys(ctx: &ReducerContext) -> DbResult<DecisionCredentials> {
 ///     DecisionCredentials::new("sk-example")
 /// }
 /// ```
@@ -101,6 +105,6 @@ pub use stdb_macros::credentials;
 #[cfg(feature = "queue")]
 #[doc(hidden)]
 pub mod __private {
-    pub use spacetimedb::Environment;
+    pub use spacetimedb::ReducerContext;
     pub use stdb_error::DbResult;
 }

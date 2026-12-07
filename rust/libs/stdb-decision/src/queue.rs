@@ -1,4 +1,8 @@
-use crate::{DecisionProviderV1, DecisionRequestV1, DecisionResponseV1, client, hook, types::validate_text};
+use crate::{
+    DecisionCredentials, DecisionProviderV1, DecisionRequestV1, DecisionResponseV1, client,
+    hook::{self, DecisionKeyQuery},
+    types::validate_text,
+};
 use spacetimedb::{Identity, ProcedureContext, ReducerContext, SpacetimeType, Table, Timestamp};
 use std::time::Duration;
 use stdb_error::{DbError, DbResult, ResultExt};
@@ -6,6 +10,7 @@ use stdb_signal::{Signal, SignalExt};
 use stdb_validate::{ValidateExt, validate};
 
 const MAX_TAG_LEN: usize = 256;
+const MAX_CREDENTIAL_REF_LEN: usize = 128;
 const MAX_ATTEMPTS: u32 = 10;
 // An attempt is a few short transactions plus one HTTP call that the platform cuts off at 500 ms. The next
 // attempt must not start while the previous one can still be running, so the delay has a floor well above that.
@@ -85,6 +90,9 @@ mod table {
         pub attempts: u32,
         /// When the request was queued.
         pub created_at: Timestamp,
+        /// The reference given when queuing, passed to the credentials function on every try. Not a key.
+        #[default("")]
+        pub credential_ref: String,
     }
 
     /// One scheduled try of a request. The scheduler deletes the row before the procedure starts, which is
@@ -172,9 +180,13 @@ pub trait DecisionQueueExt {
     /// Queues `request` for one try and returns its `request_id`. The request runs after the current
     /// transaction commits, and is dropped if the transaction rolls back.
     ///
-    /// Fails right away when the request is invalid or the module has no API key for its provider.
-    fn request_decision(&self, request: DecisionRequestV1, tag: &str) -> DbResult<u64> {
-        self.request_decision_with_retry(request, tag, DecisionRetryV1::ONCE)
+    /// `credential_ref` is an opaque text of 0 to 128 characters that comes back to your credentials function in
+    /// [`DecisionKeyQuery`], for example `"user"` or `"team:42"`. Empty means the app's default. It is not a key.
+    ///
+    /// Fails right away when the request is invalid or the credentials function fails, for example because the
+    /// module has no API key for the provider.
+    fn request_decision(&self, request: DecisionRequestV1, tag: &str, credential_ref: &str) -> DbResult<u64> {
+        self.request_decision_with_retry(request, tag, credential_ref, DecisionRetryV1::ONCE)
     }
 
     /// Like [`Self::request_decision`], and tries again after `retry.delay_millis` when a try fails in a way
@@ -182,15 +194,27 @@ pub trait DecisionQueueExt {
     /// request or an answer that doesn't parse is final on the first try.
     ///
     /// The provider can be called more than once for one request. The handler still runs once.
-    fn request_decision_with_retry(&self, request: DecisionRequestV1, tag: &str, retry: DecisionRetryV1) -> DbResult<u64>;
+    fn request_decision_with_retry(
+        &self,
+        request: DecisionRequestV1,
+        tag: &str,
+        credential_ref: &str,
+        retry: DecisionRetryV1,
+    ) -> DbResult<u64>;
 }
 
 impl DecisionQueueExt for ReducerContext {
-    fn request_decision_with_retry(&self, request: DecisionRequestV1, tag: &str, retry: DecisionRetryV1) -> DbResult<u64> {
-        validate_queued(&request, tag, &retry)?;
+    fn request_decision_with_retry(
+        &self,
+        request: DecisionRequestV1,
+        tag: &str,
+        credential_ref: &str,
+        retry: DecisionRetryV1,
+    ) -> DbResult<u64> {
+        validate_queued(&request, tag, credential_ref, &retry)?;
 
         let provider = request.provider;
-        hook::credentials(&self.env, provider)?;
+        check_credentials(self, provider, self.sender(), credential_ref)?;
 
         let queued = self
             .db
@@ -203,6 +227,7 @@ impl DecisionQueueExt for ReducerContext {
                 retry,
                 attempts: 0,
                 created_at: self.timestamp,
+                credential_ref: credential_ref.to_string(),
             })
             .map_internal_ctx(format!("failed to queue a {} decision request", provider.label()))?;
         schedule_attempt(self, queued.request_id, Duration::ZERO)?;
@@ -218,10 +243,27 @@ impl DecisionQueueExt for ReducerContext {
 }
 
 #[must_use = "a validation result must be checked"]
-fn validate_queued(request: &DecisionRequestV1, tag: &str, retry: &DecisionRetryV1) -> DbResult<()> {
+fn validate_queued(request: &DecisionRequestV1, tag: &str, credential_ref: &str, retry: &DecisionRetryV1) -> DbResult<()> {
     request.validate()?;
     validate_text("tag", tag, 0, MAX_TAG_LEN)?;
+    validate_text("credential_ref", credential_ref, 0, MAX_CREDENTIAL_REF_LEN)?;
     retry.validate()
+}
+
+fn check_credentials(
+    ctx: &ReducerContext,
+    provider: DecisionProviderV1,
+    requester: Identity,
+    credential_ref: &str,
+) -> DbResult<DecisionCredentials> {
+    hook::credentials(
+        ctx,
+        &DecisionKeyQuery {
+            provider,
+            requester,
+            credential_ref: credential_ref.to_string(),
+        },
+    )
 }
 
 fn schedule_attempt(ctx: &ReducerContext, request_id: u64, delay: Duration) -> DbResult<()> {
@@ -243,6 +285,8 @@ enum Step {
     /// Call the provider.
     Try {
         request: DecisionRequestV1,
+        requester: Identity,
+        credential_ref: String,
         attempts: u32,
         max_attempts: u32,
     },
@@ -261,9 +305,12 @@ fn run(ctx: &mut ProcedureContext, request_id: u64) -> DbResult<()> {
         },
         Step::Try {
             request,
+            requester,
+            credential_ref,
             attempts,
             max_attempts,
-        } => match hook::credentials(&ctx.env, request.provider)
+        } => match ctx
+            .try_with_tx(|tx| check_credentials(tx, request.provider, requester, &credential_ref))
             .map_err(client::Failure::permanent)
             .and_then(|credentials| client::attempt(ctx, &credentials, &request))
         {
@@ -309,6 +356,8 @@ fn begin_attempt(ctx: &ReducerContext, request_id: u64) -> DbResult<Step> {
 
     Ok(Step::Try {
         request: queued.request,
+        requester: queued.requester,
+        credential_ref: queued.credential_ref,
         attempts: queued.attempts,
         max_attempts: queued.retry.max_attempts,
     })
@@ -376,14 +425,14 @@ mod tests {
 
     #[test]
     fn accepts_a_valid_request_with_an_empty_tag() {
-        assert!(validate_queued(&request(DecisionProviderV1::Jev), "", &DecisionRetryV1::ONCE).is_ok());
+        assert!(validate_queued(&request(DecisionProviderV1::Jev), "", "", &DecisionRetryV1::ONCE).is_ok());
     }
 
     #[test]
     fn rejects_a_tag_that_is_too_long() {
         let tag = "t".repeat(257);
 
-        let err = validate_queued(&request(DecisionProviderV1::Jev), &tag, &DecisionRetryV1::ONCE)
+        let err = validate_queued(&request(DecisionProviderV1::Jev), &tag, "", &DecisionRetryV1::ONCE)
             .unwrap_err()
             .to_string();
 
@@ -395,7 +444,7 @@ mod tests {
         let mut invalid = request(DecisionProviderV1::OpenAi);
         invalid.questions.clear();
 
-        let err = validate_queued(&invalid, "ok", &DecisionRetryV1::ONCE)
+        let err = validate_queued(&invalid, "ok", "", &DecisionRetryV1::ONCE)
             .unwrap_err()
             .to_string();
 
@@ -434,5 +483,95 @@ mod tests {
         assert!(!will_retry(true, 3, 3), "the last try is final");
         assert!(!will_retry(false, 1, 3), "a permanent failure is final on the first try");
         assert!(!will_retry(true, 1, 1), "one try means no retry");
+    }
+
+    #[test]
+    fn the_credential_ref_is_limited_to_128_characters() {
+        let jev = request(DecisionProviderV1::Jev);
+
+        assert!(validate_queued(&jev, "", &"r".repeat(128), &DecisionRetryV1::ONCE).is_ok());
+        assert_eq!(
+            validate_queued(&jev, "", &"r".repeat(129), &DecisionRetryV1::ONCE)
+                .unwrap_err()
+                .to_string(),
+            "E418: Field 'credential_ref' must be at most 128"
+        );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    mod native_hook {
+        use super::*;
+
+        thread_local! {
+            static SEEN: std::cell::RefCell<Vec<DecisionKeyQuery>> = const { std::cell::RefCell::new(Vec::new()) };
+        }
+
+        fn recording_keys(ctx: &ReducerContext, query: &DecisionKeyQuery) -> DbResult<DecisionCredentials> {
+            assert_ne!(
+                ctx.sender(),
+                query.requester,
+                "the test needs a requester that is not the sender"
+            );
+            SEEN.with(|seen| seen.borrow_mut().push(query.clone()));
+            match query.credential_ref.as_str() {
+                "deleted" => Err(DbError::NotFound("no OpenAI key is registered for this user".to_string())),
+                _ => DecisionCredentials::new("fake-test-key"),
+            }
+        }
+
+        fn seen() -> Vec<DecisionKeyQuery> {
+            SEEN.with(|seen| std::mem::take(&mut *seen.borrow_mut()))
+        }
+
+        #[test]
+        fn the_function_gets_the_requester_and_reference_at_enqueue_and_at_attempt() {
+            hook::set_native_credentials(Some(recording_keys));
+            let ctx = ReducerContext::__dummy();
+            let requester = Identity::from_byte_array([9; 32]);
+
+            check_credentials(&ctx, DecisionProviderV1::OpenAi, requester, "team:42").unwrap();
+            let stored = StdbDecisionRequestV1 {
+                request_id: 1,
+                requester,
+                request: request(DecisionProviderV1::OpenAi),
+                tag: String::new(),
+                retry: DecisionRetryV1::ONCE,
+                attempts: 0,
+                created_at: Timestamp::UNIX_EPOCH,
+                credential_ref: "team:42".to_string(),
+            };
+            check_credentials(&ctx, stored.request.provider, stored.requester, &stored.credential_ref).unwrap();
+
+            let expected = DecisionKeyQuery {
+                provider: DecisionProviderV1::OpenAi,
+                requester,
+                credential_ref: "team:42".to_string(),
+            };
+            assert_eq!(seen(), vec![expected.clone(), expected]);
+            hook::set_native_credentials(None);
+        }
+
+        #[test]
+        fn a_key_deleted_before_the_try_ends_the_request_as_failed_with_the_function_error() {
+            hook::set_native_credentials(Some(recording_keys));
+            let ctx = ReducerContext::__dummy();
+
+            let failure = check_credentials(
+                &ctx,
+                DecisionProviderV1::OpenAi,
+                Identity::from_byte_array([9; 32]),
+                "deleted",
+            )
+            .map_err(client::Failure::permanent)
+            .unwrap_err();
+
+            assert!(!will_retry(failure.transient, 1, 3));
+            assert_eq!(
+                DecisionOutcomeV1::Failed(failure.error.to_string()),
+                DecisionOutcomeV1::Failed("E404: no OpenAI key is registered for this user".to_string())
+            );
+            seen();
+            hook::set_native_credentials(None);
+        }
     }
 }
