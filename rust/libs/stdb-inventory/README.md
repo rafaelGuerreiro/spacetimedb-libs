@@ -2,6 +2,11 @@
 
 Fungible holdings per owner for SpacetimeDB modules: award, all-or-nothing spend, atomic exchange, and one-time grants.
 
+```toml
+[dependencies]
+stdb-inventory = "0.5.0"
+```
+
 The crate ships two private tables, one owner-scoped view and no reducers. Your module writes its own reducers, does its
 own authorization, and calls the crate through `ctx.inventory::<Item>()`.
 

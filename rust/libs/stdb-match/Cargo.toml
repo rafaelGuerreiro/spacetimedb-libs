@@ -1,8 +1,7 @@
 [package]
 name = "stdb-match"
-description = "Core utilities and common functionality for SpacetimeDB-based game development."
+description = "Lobbies, a FIFO queue, match lifecycle, turn deadlines and reconnect grace for SpacetimeDB modules."
 readme = "README.md"
-publish = false
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,11 +9,14 @@ homepage.workspace = true
 repository.workspace = true
 authors.workspace = true
 license.workspace = true
+keywords = ["spacetimedb", "multiplayer", "lobby", "match"]
+categories = ["game-development"]
 
 [dependencies]
+stdb-error.workspace = true
+stdb-validate.workspace = true
+stdb-signal.workspace = true
 spacetimedb.workspace = true
-log.workspace = true
-thiserror.workspace = true
 
 [lints]
 workspace = true

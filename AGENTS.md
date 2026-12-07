@@ -7,8 +7,7 @@ system, and a module adds only the crates it needs.
 
 - `rust/` is a Cargo workspace. Every library crate lives in `rust/libs/<crate>`.
 - Crates: `stdb-error`, `stdb-uuid`, `stdb-validate`, `stdb-dice`, `stdb-duration`, `stdb-signal`, `stdb-decision`,
-  `stdb-inventory`, `stdb-macros` (proc-macro backend, never depended on directly) and `stdb-services`.
-  `stdb-match` is a placeholder.
+  `stdb-match`, `stdb-inventory`, `stdb-macros` (proc-macro backend, never depended on directly) and `stdb-services`.
 - `rust/tests/` holds compile-only check crates (`publish = false`) for macro expansions that exist only on wasm. The wasm
   check builds them. No runtime or integration tests go there.
 - All crates share one version from `[workspace.package]` in `rust/Cargo.toml`.
@@ -47,15 +46,23 @@ Run fmt, clippy, the tests and the wasm check after every change. Never run `car
   `stdb_deferred_signal_v1`. The row struct is `Stdb<Module><Table>V<N>`, for example `StdbDeferredSignalV1`.
 - Every table is private: set `private` explicitly in `#[table(...)]`. Never use `public`, and keep visibility out of the
   name.
+- Set `cache_policy = required_on_disk` on persisted app tables, including scheduled tables.
+  SpacetimeDB 2.17.0 requires every index on a table with this policy to be a B-tree.
+  If a table has a non-B-tree index, keep the in-memory policy. Preserve index definitions in policy-only changes.
 - Clients read data through views. A view is named `vw_` plus the table name (`vw_ticket_v1`), is declared `public`,
-  and returns only rows the caller owns: filter by `ctx.sender()` on an indexed column.
+  and returns only rows the caller owns: filter by `ctx.sender()` on an indexed column. A view can also return the rows
+  of the caller's group (the caller's match), found through the caller's membership, or an anonymous catalog view that
+  leaves out private fields such as join codes.
 - Library crates ship no view for a table that holds secrets (API tokens), only drives a scheduler, or can hold
   text the app built from data a client must not see (decision requests and results). The app writes its own view.
 - Always set an explicit `name = "..."` on `#[table]`, `#[reducer]`, `#[procedure]` and `#[view]`. SpacetimeDB 2.x
   converts names by default (`foo_v1` becomes `foo_v_1`).
 - Scheduled reducers and procedures also call `ctx.require_internal_access()?` from `stdb-validate`.
-- SpacetimeDB deletes a scheduled row before its reducer or procedure starts. Work that must survive a failed run
-  keeps its state in a separate table (see `stdb-decision`'s request and attempt tables).
+- On SpacetimeDB 2.17 the scheduler deletes a one-shot (`At`) reducer row after the call, and a one-shot procedure row
+  before it executes. Work that must survive a failed procedure run keeps its state in a separate table (see
+  `stdb-decision`'s request and attempt tables).
+- An interval row (reducer or procedure) stays after a failed run and runs again one interval later. That is a valid retry pattern when the
+  reducer deletes its own row on success (see `stdb-match`).
 
 ## Architecture
 

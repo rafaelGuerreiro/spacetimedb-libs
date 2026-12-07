@@ -7,6 +7,7 @@ and a refund probability, the team that should handle it, and an urgency score c
 |---|---|
 | [`decision-procedure`](decision-procedure/src/lib.rs) | `stdb-decision` workflow 1: a procedure asks Jev or OpenAI and returns the answer to the caller |
 | [`decision-queue`](decision-queue/src/lib.rs) | `stdb-decision` workflow 2 (feature `queue`): a reducer queues the request with a retry policy, a `stdb-signal` handler saves the answer on the ticket, and the module's own view shows it to its owner |
+| [`decision-live-check`](decision-live-check/src/lib.rs) | probes and a queue stage for [`live-check.sh`](../libs/stdb-decision/scripts/live-check.sh), which calls both providers by hand with real keys and never runs in CI |
 
 The examples are workspace members, so `cargo test --workspace` runs their unit tests and
 `cargo check --workspace --target wasm32-unknown-unknown` builds them. They are never published.
@@ -23,16 +24,15 @@ spacetime start
 spacetime build -d -p rust/examples/decision-queue
 ```
 
-```bash
-spacetime publish -s local --bin-path rust/target/wasm32-unknown-unknown/debug/example_decision_queue.wasm -y triage-queue
-```
-
-Register an API key. Enum arguments use camelCase variant names: `{"jev": {}}` or `{"openAi": {}}`. Only the identity
-that published the module may set it.
+The API key is set when you publish, from a shell variable that the module declares. Rotate it later with
+`--env-only`.
 
 ```bash
-spacetime call -s local triage-queue set_decision_token '{"openAi": {}}' '"sk-..."'
+STDB_DECISION_OPENAI_API_KEY="$YOUR_KEY" spacetime publish -s local --bin-path rust/target/wasm32-unknown-unknown/debug/example_decision_queue.wasm -y triage-queue
 ```
+
+The queue example also lets a caller register a key of their own with `set_my_api_key`. That key wins over the module's.
+Enum arguments use camelCase variant names: `{"jev": {}}` or `{"openAi": {}}`.
 
 ```bash
 spacetime call -s local triage-queue open_ticket '{"openAi": {}}' '"I cancelled on the 28th and I am still being charged."'

@@ -2,6 +2,7 @@
 name = "stdb-decision"
 description = "Jev and OpenAI Decisions API client for SpacetimeDB modules: call it from a procedure, or queue requests from a reducer."
 readme = "README.md"
+exclude = ["scripts"]
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -14,13 +15,14 @@ categories = ["api-bindings", "game-development"]
 
 [features]
 # Table-backed workflow: queue requests from a reducer, get the answer in a signal handler.
-# Needs a `#[stdb_signal::route]` function in the module, so it is opt-in.
-queue = ["dep:stdb-signal"]
+# Needs a `#[stdb_signal::route]` and a `#[stdb_decision::credentials]` function in the module, so it is opt-in.
+queue = ["dep:stdb-signal", "dep:stdb-macros"]
 
 [dependencies]
 stdb-error.workspace = true
 stdb-validate.workspace = true
 stdb-signal = { workspace = true, optional = true }
+stdb-macros = { workspace = true, optional = true }
 spacetimedb.workspace = true
 log.workspace = true
 serde.workspace = true

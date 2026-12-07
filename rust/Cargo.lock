@@ -213,6 +213,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "example-decision-live-check"
+version = "0.4.0"
+dependencies = [
+ "spacetimedb",
+ "stdb-decision",
+ "stdb-error",
+ "stdb-signal",
+]
+
+[[package]]
 name = "example-decision-procedure"
 version = "0.5.0"
 dependencies = [
@@ -727,6 +737,7 @@ dependencies = [
  "serde_json",
  "spacetimedb",
  "stdb-error",
+ "stdb-macros",
  "stdb-signal",
  "stdb-validate",
 ]
@@ -774,9 +785,10 @@ dependencies = [
 name = "stdb-match"
 version = "0.5.0"
 dependencies = [
- "log",
  "spacetimedb",
- "thiserror 2.0.21",
+ "stdb-error",
+ "stdb-signal",
+ "stdb-validate",
 ]
 
 [[package]]

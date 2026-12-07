@@ -15,7 +15,7 @@ const MAX_CHOICES: usize = 255;
 const MIN_LEVELS: usize = 2;
 const MAX_LEVELS: usize = 10;
 
-/// The service that answers a decision request. Each provider has its own API token.
+/// The service that answers a decision request. Each provider has its own API key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, SpacetimeType)]
 pub enum DecisionProviderV1 {
     /// Jev.
@@ -124,7 +124,7 @@ pub struct DecisionRequestV1 {
 }
 
 impl DecisionRequestV1 {
-    /// Checks the request before any token lookup or HTTP call, so a bad request fails fast.
+    /// Checks the request before any HTTP call, so a bad request fails fast.
     #[must_use = "a validation result must be checked"]
     pub fn validate(&self) -> DbResult<()> {
         validate_text("state", &self.state, 1, MAX_STATE_LEN)?;
@@ -295,7 +295,7 @@ pub struct DecisionUsageV1 {
 /// What the provider answered.
 #[derive(Debug, Clone, PartialEq, SpacetimeType)]
 pub struct DecisionResponseV1 {
-    /// The model version the provider reports.
+    /// The model the request named: the credentials' model, or the provider's default. Never text from the provider.
     pub model: String,
     /// One per question.
     pub answers: Vec<DecisionAnswerV1>,

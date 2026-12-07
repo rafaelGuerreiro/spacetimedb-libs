@@ -7,7 +7,7 @@
 use spacetimedb::{Identity, Timestamp, ViewContext, table, view};
 
 /// One counter per owner and kind. A row is deleted when its amount reaches 0, so a missing row means 0.
-#[table(accessor = stdb_inventory_holding_v1, name = "stdb_inventory_holding_v1", private)]
+#[table(accessor = stdb_inventory_holding_v1, name = "stdb_inventory_holding_v1", private, cache_policy = required_on_disk)]
 #[derive(Debug, Clone)]
 pub struct StdbInventoryHoldingV1 {
     /// The owner's identity as 64 hex characters, `:` and the kind key. Gives one row per owner and kind.
@@ -25,7 +25,7 @@ pub struct StdbInventoryHoldingV1 {
 }
 
 /// A one-time grant that already happened. Rows are kept forever: they are what makes a grant happen once.
-#[table(accessor = stdb_inventory_grant_v1, name = "stdb_inventory_grant_v1", private)]
+#[table(accessor = stdb_inventory_grant_v1, name = "stdb_inventory_grant_v1", private, cache_policy = required_on_disk)]
 #[derive(Debug, Clone)]
 pub struct StdbInventoryGrantV1 {
     /// The owner's identity as 64 hex characters, `:` and the grant key.

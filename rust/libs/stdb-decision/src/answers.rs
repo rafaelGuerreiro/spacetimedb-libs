@@ -1,12 +1,13 @@
-use crate::{DecisionAnswerV1, DecisionProviderV1, DecisionQuestionKindV1, DecisionQuestionV1};
+use crate::{DecisionAnswerV1, DecisionChoiceV1, DecisionProviderV1, DecisionQuestionKindV1, DecisionQuestionV1};
 use stdb_error::{DbError, DbResult};
 
-/// Checks one provider answer against the question that was sent. Both providers go through it, so a
-/// malformed or mismatched answer is an error here and never reaches the caller's tables.
+/// Checks one provider answer against the question that was sent, and replaces every option value and level label in
+/// it with the question's own text. Both providers go through it, so a malformed or mismatched answer is an error
+/// here, and no text the provider chose reaches the caller's tables.
 pub(crate) fn check_answer(
     provider: DecisionProviderV1,
     question: &DecisionQuestionV1,
-    answer: &DecisionAnswerV1,
+    answer: &mut DecisionAnswerV1,
 ) -> DbResult<()> {
     let name = &question.name;
     let label = provider.label();
@@ -17,22 +18,31 @@ pub(crate) fn check_answer(
             check_probability(label, name, answer.probability)
         },
         (DecisionQuestionKindV1::Choice(choices), DecisionAnswerV1::Choice(answer)) => {
-            if !choices.iter().any(|choice| choice.value == answer.choice) {
-                return Err(invalid(label, name, format!("selected unknown option '{}'", answer.choice)));
-            }
+            let Some(selected) = offered(choices, &answer.choice) else {
+                return Err(invalid(label, name, "selected an option that was not offered".to_string()));
+            };
+            answer.choice = selected;
             check_optional_probability(label, name, answer.confidence)?;
-            answer
-                .probabilities
-                .iter()
-                .try_for_each(|entry| check_probability(label, name, entry.probability))
+            for entry in &mut answer.probabilities {
+                let Some(value) = offered(choices, &entry.value) else {
+                    return Err(invalid(
+                        label,
+                        name,
+                        "reported a probability for an option that was not offered".to_string(),
+                    ));
+                };
+                entry.value = value;
+                check_probability(label, name, entry.probability)?;
+            }
+            Ok(())
         },
         (DecisionQuestionKindV1::Score(levels), DecisionAnswerV1::Score(answer)) => {
             check_optional_probability(label, name, answer.confidence)?;
-            for entry in &answer.probabilities {
-                let known = usize::try_from(entry.value).is_ok_and(|index| index < levels.len());
-                if !known {
+            for entry in &mut answer.probabilities {
+                let Some(level) = usize::try_from(entry.value).ok().and_then(|index| levels.get(index)) else {
                     return Err(invalid(label, name, format!("reported unknown level index {}", entry.value)));
-                }
+                };
+                entry.label = level.label.clone();
                 check_probability(label, name, entry.probability)?;
             }
             Ok(())
@@ -49,6 +59,13 @@ pub(crate) fn check_answer(
     }
 }
 
+fn offered(choices: &[DecisionChoiceV1], reported: &str) -> Option<String> {
+    choices
+        .iter()
+        .find(|choice| choice.value == reported)
+        .map(|choice| choice.value.clone())
+}
+
 fn check_optional_probability(label: &str, name: &str, value: Option<f64>) -> DbResult<()> {
     value.map_or(Ok(()), |value| check_probability(label, name, value))
 }
@@ -58,6 +75,22 @@ fn check_probability(label: &str, name: &str, value: f64) -> DbResult<()> {
         return Ok(());
     }
     Err(invalid(label, name, format!("reported probability {value} outside 0..=1")))
+}
+
+/// Describes a malformed body without quoting it: the parser's own message can repeat provider text, which could be a
+/// credential the provider echoed back.
+pub(crate) fn parse_failure(label: &str, err: &serde_json::Error) -> DbError {
+    let category = match err.classify() {
+        serde_json::error::Category::Io => "unreadable body",
+        serde_json::error::Category::Syntax => "invalid syntax",
+        serde_json::error::Category::Data => "unexpected shape",
+        serde_json::error::Category::Eof => "truncated body",
+    };
+    DbError::internal(format!(
+        "failed to parse {label} response: {category} at line {} column {}",
+        err.line(),
+        err.column()
+    ))
 }
 
 fn invalid(label: &str, name: &str, reason: String) -> DbError {
@@ -124,7 +157,7 @@ mod tests {
     }
 
     fn check(question_index: usize, answer: &DecisionAnswerV1) -> DbResult<()> {
-        check_answer(PROVIDER, &questions()[question_index], answer)
+        check_answer(PROVIDER, &questions()[question_index], &mut answer.clone())
     }
 
     #[test]
@@ -155,7 +188,8 @@ mod tests {
     fn rejects_an_option_that_was_not_offered() {
         let err = check(1, &choice("legal", 1.0)).unwrap_err().to_string();
 
-        assert!(err.contains("selected unknown option 'legal'"), "{err}");
+        assert!(err.contains("selected an option that was not offered"), "{err}");
+        assert!(!err.contains("legal"), "{err}");
     }
 
     #[test]

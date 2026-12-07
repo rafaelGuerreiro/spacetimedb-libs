@@ -13,11 +13,10 @@ Contains Rust libraries that provide common backend functionalities for Spacetim
 - **`stdb-dice`**: Dice rolls on the reducer RNG
 - **`stdb-duration`**: `Duration` and `Timestamp` helpers
 - **`stdb-signal`**: In-module signal bus: sync handlers in the same transaction, deferred handlers in their own
-- **`stdb-services`**: The `impl_services!` macro for per-domain service structs over `ReducerContext`
-- **`stdb-macros`**: Proc-macro backend of `stdb-services`, re-exported by it. Don't depend on it directly
+- **`stdb-services`**: The `impl_services!` macro for per-domain service structs over `ReducerContext` (its proc-macro backend, `stdb-macros`, is re-exported)
 - **`stdb-decision`**: Jev and OpenAI Decisions API client: call it from a procedure, or queue requests from a reducer
-- **`stdb-inventory`**: Fungible holdings per owner: award, all-or-nothing spend, atomic exchange and one-time grants
-- **`stdb-match`**: Placeholder for a matchmaking system. No real code yet, and not published
+- **`stdb-inventory`**: Fungible holdings per owner: award, all-or-nothing spend, atomic exchange, and one-time grants
+- **`stdb-match`**: Lobbies, a FIFO queue, match lifecycle, turn deadlines, and reconnect grace. Match events run through `stdb-signal`.
 
 Each crate is independent. Add only the ones your module needs.
 
@@ -55,8 +54,7 @@ cargo add stdb-error stdb-uuid stdb-validate
 ```
 
 All crates share one version and are released together. While the version is `0.x`, a minor bump may break the API, so
-depend on a matching minor (`"0.5"`) across crates. `stdb-match` has no real code yet and is excluded from
-the release (`publish = false`).
+depend on a matching minor (`"0.5"`) across crates.
 
 The release workflow publishes the crates in dependency order (`cargo publish --workspace` handles the ordering).
 
