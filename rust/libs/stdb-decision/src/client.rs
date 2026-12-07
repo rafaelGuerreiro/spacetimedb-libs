@@ -1,5 +1,8 @@
 use crate::{DecisionCredentials, DecisionProviderV1, DecisionQuestionV1, DecisionRequestV1, DecisionResponseV1, jev, openai};
-use spacetimedb::{ProcedureContext, TimeDuration, http::{Request, Timeout}};
+use spacetimedb::{
+    ProcedureContext, TimeDuration,
+    http::{Request, Timeout},
+};
 use stdb_error::{DbError, DbResult, ErrorMapper};
 
 const SNIPPET_CHARS: usize = 500;

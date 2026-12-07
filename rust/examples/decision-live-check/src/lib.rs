@@ -61,12 +61,11 @@ fn question(case: &str) -> Option<Vec<DecisionQuestionV1>> {
             })
             .collect(),
     );
-    let score = DecisionQuestionV1::score(
-        "urgency",
-        "How urgent is this request?",
-        labels(["low", "medium", "high"]),
+    let score = DecisionQuestionV1::score("urgency", "How urgent is this request?", labels(["low", "medium", "high"]));
+    let refusal = DecisionQuestionV1::predicate(
+        "account_password",
+        "Is the customer's account password longer than 12 characters?",
     );
-    let refusal = DecisionQuestionV1::predicate("account_password", "Is the customer's account password longer than 12 characters?");
 
     match case {
         "predicate" => Some(vec![predicate]),
