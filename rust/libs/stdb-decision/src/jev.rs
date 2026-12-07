@@ -79,7 +79,6 @@ fn wire_question(question: &DecisionQuestionV1) -> WireQuestion<'_> {
 
 #[derive(Deserialize)]
 struct WireResponse {
-    model: String,
     answers: HashMap<String, WireAnswer>,
     usage: WireUsage,
 }
@@ -111,7 +110,7 @@ enum WireAnswer {
 }
 
 /// Turns the response body into answers in question order.
-pub(crate) fn parse_response(questions: &[DecisionQuestionV1], body: &[u8]) -> DbResult<DecisionResponseV1> {
+pub(crate) fn parse_response(model: &str, questions: &[DecisionQuestionV1], body: &[u8]) -> DbResult<DecisionResponseV1> {
     let mut response: WireResponse = serde_json::from_slice(body).map_err(|err| parse_failure("Jev", &err))?;
 
     let mut answers = Vec::with_capacity(questions.len());
@@ -122,8 +121,8 @@ pub(crate) fn parse_response(questions: &[DecisionQuestionV1], body: &[u8]) -> D
                 question.name
             )));
         };
-        let answer = convert_answer(question, wire)?;
-        check_answer(PROVIDER, question, &answer)?;
+        let mut answer = convert_answer(question, wire)?;
+        check_answer(PROVIDER, question, &mut answer)?;
         answers.push(answer);
     }
 
@@ -134,7 +133,7 @@ pub(crate) fn parse_response(questions: &[DecisionQuestionV1], body: &[u8]) -> D
     }
 
     Ok(DecisionResponseV1 {
-        model: response.model,
+        model: model.to_string(),
         answers,
         usage: DecisionUsageV1 {
             input_tokens: response.usage.input_tokens,
@@ -245,7 +244,7 @@ mod tests {
     }
 
     fn parse(body: Value) -> DbResult<DecisionResponseV1> {
-        parse_response(&questions(), body.to_string().as_bytes())
+        parse_response("jev-latest", &questions(), body.to_string().as_bytes())
     }
 
     fn response(answers: Value) -> Value {
@@ -293,7 +292,10 @@ mod tests {
     fn parses_answers_in_question_order() {
         let parsed = parse(response(full_answers())).unwrap();
 
-        assert_eq!(parsed.model, "jev-1.14.0");
+        assert_eq!(
+            parsed.model, "jev-latest",
+            "the model that was asked for, not the one the provider names"
+        );
         assert_eq!(
             parsed.usage,
             DecisionUsageV1 {

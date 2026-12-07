@@ -95,6 +95,9 @@ fn credentials_for(env: &Environment, provider: DecisionProviderV1) -> DbResult<
   to 180 seconds. See [Timeouts](#timeouts).
 - Errors name the field or the variable, never the value. `Debug` on `DecisionCredentials` hides the key, and the type
   is not a `SpacetimeType`, so it can't be stored in a table or returned from a reducer by accident.
+- No text the provider sends back reaches an error, a log line or a response. The body of a failed call is never
+  read, errors describe a bad body without quoting it, and a response carries the model the request named and the
+  option values and level labels of your own questions.
 
 | Provider | Default endpoint | Default model |
 |---|---|---|
@@ -335,9 +338,16 @@ ctx.request_decision_with_retry(triage_request(text), &ticket_id.to_string(), ""
 - `max_attempts` is 1 to 10. `delay_millis` is 2 seconds to 1 hour, counted from the start of one try to the start
   of the next.
 - Each try schedules the next one before its HTTP call, after the greater of `delay_millis` and the timeout returned by
-  the credentials function plus a 5-second margin for the host to start the call. With the default 10-second timeout,
-  a `delay_millis` of 5,000 schedules the next try after 15 seconds. That scheduled try is a lease: it starts only after
-  the earlier call has ended, and a try that settles after a later one started is ignored and writes nothing.
+  the credentials function plus 5 seconds for the host to start the call. With the default 10-second timeout, a
+  `delay_millis` of 5,000 schedules the next try after 15 seconds.
+- The host gives no signal when a call ends, so a call that starts late can still be running when the next try
+  starts. Tries are at-least-once and can overlap; a decision call has no effect on the provider's side, so that only
+  costs an extra call.
+- The first valid answer from any try ends the request, even one that arrives after a later try started.
+- A failure counts only from the latest try. When no other try was started, it ends the request at once. Otherwise
+  the request ends as `Failed` when its next scheduled try fires, unless a call still in flight answers first.
+- When every try was started and none reported by the time the next scheduled try fires, the request waits at least
+  185 seconds more for a late answer, then ends as `Failed`. An answer that arrives after the request ended is dropped.
 - `max_attempts` and the delay give a planning estimate, not a wall-clock bound: the timeout raises the effective
   delay, the scheduler can dispatch late, and a try that dies while the credentials function runs is recovered after
   at least 185 seconds. The application deadline is the actual cutoff.
@@ -345,8 +355,8 @@ ctx.request_decision_with_retry(triage_request(text), &ticket_id.to_string(), ""
 - Final on the first try: a rejected key or request (other 4xx), a key the credentials function can't supply, and an answer that doesn't parse.
 - SpacetimeDB deletes a scheduled row before its procedure starts. The request therefore lives in its own table
   until the result is saved, and each try schedules the next one before it calls the provider. If a try dies
-  half-way or the host restarts, the next one takes over. When no try is left, the outcome is `Failed`.
-- The provider can be called more than once for one request. `DecisionCompletedV1::attempts` says how many times.
+  half-way or the host restarts, the next one takes over.
+- The handler runs once per request. `DecisionCompletedV1::attempts` says how many tries were started.
 
 ## Decisions in a realtime loop
 
@@ -401,12 +411,16 @@ STDB_DECISION_JEV_API_KEY="$YOUR_JEV_KEY" STDB_DECISION_OPENAI_API_KEY="$YOUR_OP
   its own environment first, publishes the binary with no key and no config file, and uploads only the key of the
   provider it is testing. A trap removes the values on exit, interrupt or termination. It never prints a key, never
   writes one to disk and discards the output of `spacetime publish`. Do not run it with `set -x`.
-- The module reports only the kinds of the answers or a fixed error category, and the script prints only those, so
-  text a provider sends back never reaches the terminal.
+- The module reports only the kinds of the answers or a fixed error category. The script reads only the standard output
+  of a successful `spacetime call`, and prints a result only when that whole output is exactly one of the expected
+  return values: `[0,"answers=..."]` (the `Ok` variant) with known answer kinds, or `[1,"category=..."]` (the `Err`
+  variant) with a known category.
+  Anything else is reported as unrecognized, so text a provider sends back never reaches the terminal.
 - The rejected key and unreachable endpoint stages use an obviously fake key and a `.invalid` host, and the last step
   removes those values. The refusal case asks about something the text cannot answer: a valid provider answer instead of a refusal
   is reported as a note, not a failure.
-- The first stage publishes with no keys and expects the `E404` that names the missing variable.
+- The first stage publishes with no keys and expects the `missing-key` category.
+- If the last step cannot remove the values, the script says so, tries again on exit and exits with a failure.
 
 ## Tables and procedures
 

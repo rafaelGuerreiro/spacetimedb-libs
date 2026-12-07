@@ -6,9 +6,15 @@ database="${1:-stdb-decision-live-check}"
 server="${SPACETIME_SERVER:-local}"
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 wasm="${WASM:-$repo_root/rust/target/wasm32-unknown-unknown/debug/example_decision_live_check.wasm}"
+case "$wasm" in
+  /* | [A-Za-z]:*) ;;
+  *) wasm="$PWD/$wasm" ;;
+esac
 fake_key="fake-key-for-live-check"
 fake_endpoint="https://decisions.invalid/v1/decisions"
 cases=(predicate choice score refusal all)
+answers_pattern='^\[0,"answers=((predicate|choice|score|refusal)(,(predicate|choice|score|refusal)){0,2})"\]$'
+category_pattern='^\[1,"category=(missing-key|rejected|unreachable|rate-limited|provider-error|invalid-request|invalid-response|failed)"\]$'
 providers=(jev openai)
 failures=0
 
@@ -69,15 +75,24 @@ clear_env() {
 }
 
 cleanup() {
-  [ "$cleaned" -eq 1 ] && return
-  cleaned=1
-  if [ "$published" -eq 1 ] && ! clear_env; then
-    echo "WARN  could not remove the values from $database; remove them with: spacetime publish -s $server --no-config --env-only --replace-env -y $database" >&2
+  if [ "$cleaned" -eq 1 ] || [ "$published" -eq 0 ]; then
+    return 0
   fi
-  rm -rf "$workdir"
+  if ! clear_env; then
+    echo "WARN  could not remove the values from $database; remove them with: spacetime publish -s $server --no-config --env-only --replace-env -y $database" >&2
+    return 1
+  fi
+  cleaned=1
 }
 
-trap cleanup EXIT
+on_exit() {
+  local status=$?
+  cleanup || status=1
+  rm -rf "$workdir"
+  exit "$status"
+}
+
+trap on_exit EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
@@ -103,20 +118,21 @@ now_millis() {
 }
 
 probe() {
-  local provider="$1" case_name="$2" start end output
+  local provider="$1" case_name="$2" start end output status
   start="$(now_millis)"
-  output="$(cli call -s "$server" "$database" live_probe "$(provider_arg "$provider")" "\"$case_name\"" 2>&1)"
-  PROBE_STATUS=$?
+  output="$(cli call -s "$server" "$database" live_probe "$(provider_arg "$provider")" "\"$case_name\"" 2>/dev/null)"
+  status=$?
   end="$(now_millis)"
   PROBE_MILLIS=$((end - start))
-  PROBE_KIND=unrecognized
-  PROBE_DETAIL=""
-  if [[ "$output" =~ answers=([a-z,]+) ]]; then
-    PROBE_KIND=answers
-    PROBE_DETAIL="${BASH_REMATCH[1]}"
-  elif [[ "$output" =~ category=(missing-key|rejected|unreachable|rate-limited|provider-error|invalid-request|invalid-response|failed) ]]; then
-    PROBE_KIND=category
-    PROBE_DETAIL="${BASH_REMATCH[1]}"
+  PROBE_RESULT="unrecognized output (exit $status)"
+  output="${output//[[:space:]]/}"
+  if [ "$status" -ne 0 ]; then
+    return
+  fi
+  if [[ "$output" =~ $answers_pattern ]]; then
+    PROBE_RESULT="answers=${BASH_REMATCH[1]}"
+  elif [[ "$output" =~ $category_pattern ]]; then
+    PROBE_RESULT="category=${BASH_REMATCH[1]}"
   fi
 }
 
@@ -132,34 +148,30 @@ fail() {
 expect_category() {
   local provider="$1" expected="$2" label="$3"
   probe "$provider" predicate
-  if [ "$PROBE_KIND" = category ] && [ "$PROBE_DETAIL" = "$expected" ]; then
+  if [ "$PROBE_RESULT" = "category=$expected" ]; then
     pass "$label ($provider): $expected"
     return
   fi
-  fail "$label ($provider): expected category $expected, got $PROBE_KIND ${PROBE_DETAIL:-(exit $PROBE_STATUS)}"
+  fail "$label ($provider): expected category=$expected, got $PROBE_RESULT"
 }
 
 expect_answers() {
   local provider="$1" case_name="$2" expected
   expected="$(expected_kinds "$case_name")"
   probe "$provider" "$case_name"
-  if [ "$PROBE_KIND" != answers ] || [ "$PROBE_STATUS" -ne 0 ]; then
-    fail "$provider/$case_name: expected answers, got $PROBE_KIND ${PROBE_DETAIL:-(exit $PROBE_STATUS)}"
+  if [ "$PROBE_RESULT" = "answers=$expected" ]; then
+    pass "$provider/$case_name: $expected"
     return
   fi
-  if [ "$PROBE_DETAIL" = "$expected" ]; then
-    pass "$provider/$case_name: $PROBE_DETAIL"
-    return
-  fi
-  if [ "$case_name" = refusal ] && [ "$PROBE_DETAIL" = refusal ]; then
+  if [ "$case_name" = refusal ] && [ "$PROBE_RESULT" = answers=refusal ]; then
     pass "$provider/$case_name: refused"
     return
   fi
-  if [ "$case_name" = refusal ] && [ "$PROBE_DETAIL" = predicate ]; then
+  if [ "$case_name" = refusal ] && [ "$PROBE_RESULT" = answers=predicate ]; then
     echo "note  refusal ($provider/refusal, ${PROBE_MILLIS} ms): the provider answered instead of refusing"
     return
   fi
-  fail "$provider/$case_name: expected answers $expected, got $PROBE_DETAIL"
+  fail "$provider/$case_name: expected answers=$expected, got $PROBE_RESULT"
 }
 
 if [ ! -f "$wasm" ]; then
@@ -207,7 +219,10 @@ for provider in "${providers[@]}"; do
 done
 
 echo "== cleanup =="
-cleanup
+if ! cleanup; then
+  echo "FAIL  could not remove the values from $database" >&2
+  exit 1
+fi
 echo "removed the values; the database $database is kept, delete it with: spacetime delete -s $server $database"
 
 if [ "$failures" -gt 0 ]; then

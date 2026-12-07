@@ -93,7 +93,6 @@ fn wire_question(question: &DecisionQuestionV1) -> WireQuestion<'_> {
 
 #[derive(Deserialize)]
 struct WireResponse {
-    model: String,
     answers: Vec<WireAnswer>,
     usage: WireUsage,
 }
@@ -163,7 +162,7 @@ impl WireAnswer {
 }
 
 /// Turns the response body into answers. The provider answers by position, so the count has to match.
-pub(crate) fn parse_response(questions: &[DecisionQuestionV1], body: &[u8]) -> DbResult<DecisionResponseV1> {
+pub(crate) fn parse_response(model: &str, questions: &[DecisionQuestionV1], body: &[u8]) -> DbResult<DecisionResponseV1> {
     let response: WireResponse = serde_json::from_slice(body).map_err(|err| parse_failure("OpenAI", &err))?;
 
     if response.answers.len() != questions.len() {
@@ -184,13 +183,13 @@ pub(crate) fn parse_response(questions: &[DecisionQuestionV1], body: &[u8]) -> D
                 question.name
             )));
         }
-        let answer = convert_answer(question, wire)?;
-        check_answer(PROVIDER, question, &answer)?;
+        let mut answer = convert_answer(question, wire)?;
+        check_answer(PROVIDER, question, &mut answer)?;
         answers.push(answer);
     }
 
     Ok(DecisionResponseV1 {
-        model: response.model,
+        model: model.to_string(),
         answers,
         usage: DecisionUsageV1 {
             input_tokens: response.usage.input_tokens,
@@ -262,7 +261,7 @@ mod tests {
     use serde_json::{Value, json};
 
     fn parse(body: Value) -> DbResult<DecisionResponseV1> {
-        parse_response(&questions(), body.to_string().as_bytes())
+        parse_response("gpt-6-luna", &questions(), body.to_string().as_bytes())
     }
 
     fn response(answers: Value) -> Value {
@@ -417,6 +416,30 @@ mod tests {
 
         assert!(err.contains("not offered"), "{err}");
         assert!(!err.contains("legal"), "{err}");
+    }
+
+    #[test]
+    fn keeps_no_text_the_provider_chose() {
+        let echoed = "fake-test-key";
+        let mut body = response(full_answers());
+        body["model"] = json!(echoed);
+        body["answers"][2]["probabilities"][1]["label"] = json!(echoed);
+
+        let parsed = parse(body).unwrap();
+
+        assert!(!format!("{parsed:?}").contains(echoed), "{parsed:?}");
+        assert_eq!(parsed.model, "gpt-6-luna");
+    }
+
+    #[test]
+    fn rejects_a_probability_for_an_option_that_was_not_offered() {
+        let mut answers = full_answers();
+        answers[1]["probabilities"][1]["value"] = json!("fake-test-key");
+
+        let err = parse(response(answers)).unwrap_err().to_string();
+
+        assert!(err.contains("probability for an option that was not offered"), "{err}");
+        assert!(!err.contains("fake-test-key"), "{err}");
     }
 
     #[test]

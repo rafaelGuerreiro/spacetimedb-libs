@@ -295,7 +295,7 @@ pub struct DecisionUsageV1 {
 /// What the provider answered.
 #[derive(Debug, Clone, PartialEq, SpacetimeType)]
 pub struct DecisionResponseV1 {
-    /// The model version the provider reports.
+    /// The model the request named: the credentials' model, or the provider's default. Never text from the provider.
     pub model: String,
     /// One per question.
     pub answers: Vec<DecisionAnswerV1>,
