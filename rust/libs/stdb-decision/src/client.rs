@@ -1,6 +1,4 @@
-use crate::{
-    DecisionProviderV1, DecisionQuestionV1, DecisionRequestV1, DecisionResponseV1, jev, openai, token::stdb_decision_token_v1,
-};
+use crate::{DecisionCredentials, DecisionProviderV1, DecisionQuestionV1, DecisionRequestV1, DecisionResponseV1, jev, openai};
 use spacetimedb::{ProcedureContext, http::Request};
 use stdb_error::{DbError, DbResult, ErrorMapper};
 
@@ -8,32 +6,17 @@ const SNIPPET_CHARS: usize = 500;
 
 /// Workflow 1: call a provider from your own procedure and use the answer right away.
 ///
-/// A procedure can't hold a transaction while it waits for HTTP, so these methods open their own short
-/// transactions. Procedures return plain `SpacetimeType` values, not `DbResult`: map the error with
+/// A procedure can't hold a transaction while it waits for HTTP, so this method opens no transaction of its own.
+/// Procedures return plain `SpacetimeType` values, not `DbResult`: map the error with
 /// `.map_err(|err| err.to_string())` or let it panic, as fits your API.
 pub trait DecisionProcedureExt {
-    /// Sends `request` using the token stored for `request.provider` (see `register_decision_token`).
-    fn decide(&mut self, request: &DecisionRequestV1) -> DbResult<DecisionResponseV1>;
-
-    /// Sends `request` with a key you manage yourself. Uses the provider's default endpoint and model.
-    fn decide_with_api_key(&self, api_key: &str, request: &DecisionRequestV1) -> DbResult<DecisionResponseV1>;
+    /// Sends `request` with `credentials`, which your procedure builds from `ctx.env` for each call.
+    fn decide(&self, credentials: &DecisionCredentials, request: &DecisionRequestV1) -> DbResult<DecisionResponseV1>;
 }
 
 impl DecisionProcedureExt for ProcedureContext {
-    fn decide(&mut self, request: &DecisionRequestV1) -> DbResult<DecisionResponseV1> {
-        attempt(self, request).map_err(|failure| failure.error)
-    }
-
-    fn decide_with_api_key(&self, api_key: &str, request: &DecisionRequestV1) -> DbResult<DecisionResponseV1> {
-        request.validate()?;
-
-        let provider = request.provider;
-        let credentials = Credentials {
-            api_key,
-            endpoint_url: provider.default_endpoint_url(),
-            model: provider.default_model(),
-        };
-        send(self, &credentials, request).map_err(|failure| failure.error)
+    fn decide(&self, credentials: &DecisionCredentials, request: &DecisionRequestV1) -> DbResult<DecisionResponseV1> {
+        attempt(self, credentials, request).map_err(|failure| failure.error)
     }
 }
 
@@ -46,7 +29,7 @@ pub(crate) struct Failure {
 }
 
 impl Failure {
-    fn permanent(error: DbError) -> Self {
+    pub(crate) fn permanent(error: DbError) -> Self {
         Self { error, transient: false }
     }
 
@@ -55,85 +38,65 @@ impl Failure {
     }
 }
 
-pub(crate) fn missing_token(provider: DecisionProviderV1) -> DbError {
-    DbError::NotFound(format!(
-        "no {} token is registered; call register_decision_token first",
-        provider.label()
-    ))
-}
-
-/// One call with the stored token. `decide` and the queue share it; only the queue uses `transient`.
-pub(crate) fn attempt(ctx: &mut ProcedureContext, request: &DecisionRequestV1) -> Result<DecisionResponseV1, Failure> {
+/// One call with `credentials`. `decide` and the queue share it; only the queue uses `transient`.
+pub(crate) fn attempt(
+    ctx: &ProcedureContext,
+    credentials: &DecisionCredentials,
+    request: &DecisionRequestV1,
+) -> Result<DecisionResponseV1, Failure> {
     request.validate().map_err(Failure::permanent)?;
-
-    let provider = request.provider;
-    let token = ctx
-        .try_with_tx(|tx| {
-            tx.db
-                .stdb_decision_token_v1()
-                .provider()
-                .find(provider)
-                .ok_or_else(|| missing_token(provider))
-        })
-        .map_err(Failure::permanent)?;
-
-    let credentials = Credentials {
-        api_key: &token.api_key,
-        endpoint_url: token.endpoint_url.as_deref().unwrap_or(provider.default_endpoint_url()),
-        model: token.model.as_deref().unwrap_or(provider.default_model()),
-    };
-    send(ctx, &credentials, request)
-}
-
-/// Deliberately not `Debug`, so the key can't end up in a log line by accident.
-struct Credentials<'a> {
-    api_key: &'a str,
-    endpoint_url: &'a str,
-    model: &'a str,
+    send(ctx, credentials, request)
 }
 
 fn send(
     ctx: &ProcedureContext,
-    credentials: &Credentials<'_>,
+    credentials: &DecisionCredentials,
     request: &DecisionRequestV1,
 ) -> Result<DecisionResponseV1, Failure> {
     let provider = request.provider;
     let label = provider.label();
+    let endpoint_url = credentials.endpoint_url_or(provider.default_endpoint_url());
+    let model = credentials.model_or(provider.default_model());
 
     let body = match provider {
-        DecisionProviderV1::Jev => jev::build_body(credentials.model, request),
-        DecisionProviderV1::OpenAi => openai::build_body(credentials.model, request),
+        DecisionProviderV1::Jev => jev::build_body(model, request),
+        DecisionProviderV1::OpenAi => openai::build_body(model, request),
     }
     .map_err(Failure::permanent)?;
 
     let http_request = Request::builder()
         .method("POST")
-        .uri(credentials.endpoint_url)
-        .header("Authorization", format!("Bearer {}", credentials.api_key))
+        .uri(endpoint_url)
+        .header("Authorization", format!("Bearer {}", credentials.api_key()))
         .header("Content-Type", "application/json")
         .body(body)
         .map_err(|err| Failure::permanent(err.map_internal_error_ctx(format!("failed to build the {label} request"))))?;
 
     // SpacetimeDB cuts a procedure's HTTP request off at 500 ms, so a slow answer surfaces as this error.
     let response = ctx.http.send(http_request).map_err(|err| {
-        Failure::transient(err.map_internal_error_ctx(format!("request to {label} at {} failed", credentials.endpoint_url)))
+        Failure::transient(err.map_internal_error_ctx(format!("request to {label} at {endpoint_url} failed")))
     })?;
 
     let (parts, body) = response.into_parts();
-    interpret_response(provider, &request.questions, parts.status.as_u16(), &body.into_bytes())
+    interpret_response(
+        provider,
+        credentials.api_key(),
+        &request.questions,
+        parts.status.as_u16(),
+        &body.into_bytes(),
+    )
 }
 
 fn interpret_response(
     provider: DecisionProviderV1,
+    api_key: &str,
     questions: &[DecisionQuestionV1],
     status: u16,
     body: &[u8],
 ) -> Result<DecisionResponseV1, Failure> {
     let label = provider.label();
     if !(200..=299).contains(&status) {
-        // Error bodies can echo parts of the API key, and this message reaches clients through the
-        // result row. The body goes to the debug log, and the message keeps only the status.
-        log::debug!("{label} error response: status={status}, body={}", snippet(body));
+        log::debug!("{label} error response: status={status}, body={}", snippet(body, api_key));
         return Err(match status {
             429 => Failure::transient(DbError::RateLimited(format!("{label} rate limit reached"))),
             // A timeout or a provider-side error (Jev uses 529 for "overloaded") can pass on a later try.
@@ -149,8 +112,14 @@ fn interpret_response(
     .map_err(Failure::permanent)
 }
 
-fn snippet(body: &[u8]) -> String {
-    String::from_utf8_lossy(body).chars().take(SNIPPET_CHARS).collect()
+/// Error bodies can echo the API key, and the error message reaches clients through the result row. The body only goes
+/// to the debug log, with the key removed before the cut so a key at the edge can't survive half-way.
+fn snippet(body: &[u8], api_key: &str) -> String {
+    String::from_utf8_lossy(body)
+        .replace(api_key, "[redacted]")
+        .chars()
+        .take(SNIPPET_CHARS)
+        .collect()
 }
 
 #[cfg(test)]
@@ -159,7 +128,7 @@ mod tests {
     use crate::types::fixtures::questions;
 
     fn interpret(provider: DecisionProviderV1, status: u16, body: &str) -> Result<DecisionResponseV1, Failure> {
-        interpret_response(provider, &questions(), status, body.as_bytes())
+        interpret_response(provider, "fake-test-key", &questions(), status, body.as_bytes())
     }
 
     #[test]
@@ -178,6 +147,21 @@ mod tests {
         let failure = interpret(DecisionProviderV1::OpenAi, 401, body).unwrap_err();
 
         assert_eq!(failure.error.to_string(), "E500: OpenAI returned status 401");
+    }
+
+    #[test]
+    fn the_logged_body_never_contains_the_key_even_when_the_provider_echoes_it() {
+        let body = format!(
+            "{}Incorrect API key provided: fake-test-key. Also fake-test-key.",
+            "x".repeat(450)
+        );
+
+        let logged = snippet(body.as_bytes(), "fake-test-key");
+
+        assert!(!logged.contains("fake-test-key"), "{logged}");
+        assert!(!logged.contains("fake-test"), "{logged}");
+        assert!(logged.contains("[redacted]"), "{logged}");
+        assert!(logged.chars().count() <= SNIPPET_CHARS);
     }
 
     #[test]
@@ -206,13 +190,6 @@ mod tests {
             failure.error
         );
         assert!(!failure.transient);
-    }
-
-    #[test]
-    fn a_missing_token_is_not_found() {
-        let err = missing_token(DecisionProviderV1::OpenAi).to_string();
-
-        assert_eq!(err, "E404: no OpenAI token is registered; call register_decision_token first");
     }
 
     #[test]
