@@ -5,9 +5,9 @@ answer shape, and get probabilities back. Both providers use the same request an
 
 ```toml
 [dependencies]
-stdb-decision = "0.2.0"
+stdb-decision = "0.5.0"
 # or, for the table-backed workflow:
-# stdb-decision = { version = "0.2.0", features = ["queue"] }
+# stdb-decision = { version = "0.5.0", features = ["queue"] }
 ```
 
 ## Question types
@@ -84,6 +84,8 @@ fn credentials_for(env: &Environment, provider: DecisionProviderV1) -> DbResult<
   `DecisionCredentials::new(key)?.endpoint_url("https://api.venice.ai/api/v1/decisions")?.model("jev-latest")?`.
   The endpoint must start with `https://`, because the key is sent along. Declare your own env variables for these if
   you want to set them at publish time.
+- Set the per-try HTTP timeout with `.timeout(Duration::from_secs(20))?`. The default is 10 seconds and the range is 1
+  to 180 seconds. See [Timeouts](#timeouts).
 - Errors name the field or the variable, never the value. `Debug` on `DecisionCredentials` hides the key, and the type
   is not a `SpacetimeType`, so it can't be stored in a table or returned from a reducer by accident.
 
@@ -319,12 +321,16 @@ fn on_decision(ctx: &ReducerContext, done: &DecisionCompletedV1) -> DbResult<()>
 ```rust
 use stdb_decision::DecisionRetryV1;
 
-let retry = DecisionRetryV1 { max_attempts: 3, delay_millis: 5_000 };
+let retry = DecisionRetryV1 { max_attempts: 3, delay_millis: 15_000 };
 ctx.request_decision_with_retry(triage_request(text), &ticket_id.to_string(), "", retry)?;
 ```
 
 - `max_attempts` is 1 to 10. `delay_millis` is 2 seconds to 1 hour, counted from the start of one try to the start
   of the next.
+- The delay is never shorter than the per-try timeout, so a try never overlaps the next one. A shorter delay is not an
+  error: the request is queued with the timeout as its delay. With the default 10 second timeout, a `delay_millis` of
+  5,000 runs as 10,000. The credentials function should return the same timeout on every call, because the floor is
+  applied when the request is queued.
 - Tried again: no connection, a timeout, a rate limit (429), and provider-side errors (408 and 5xx).
 - Final on the first try: a rejected key or request (other 4xx), a key the credentials function can't supply, and an answer that doesn't parse.
 - SpacetimeDB deletes a scheduled row before its procedure starts. The request therefore lives in its own table
@@ -332,11 +338,67 @@ ctx.request_decision_with_retry(triage_request(text), &ticket_id.to_string(), ""
   half-way or the host restarts, the next one takes over. When no try is left, the outcome is `Failed`.
 - The provider can be called more than once for one request. `DecisionCompletedV1::attempts` says how many times.
 
+## Decisions in a realtime loop
+
+A module that keeps a fast loop (a tick, or a reducer that runs often) can still ask a slow provider for decisions, if
+the answer is never waited for inside the loop. The loop asks, keeps running on a default, and applies an answer only
+if it is still wanted.
+
+- **A typed decider with boundary validation.** Put the provider behind one function that takes your own typed input and
+  returns your own typed decision. Build the `DecisionRequestV1` inside it, map the answers into your type, and check
+  every value at that boundary: a probability between 0 and 1, a choice that is one of your options, a score inside
+  the level range. A `Refusal` is a normal answer, not an error. Nothing outside the decider sees provider types.
+- **Dispatch off the tick or reducer.** A reducer cannot wait for HTTP, so queue the request (`request_decision`) or call a
+  procedure, and return. The tick never blocks on the provider.
+- **Explicit deadlines.** Decide how old an answer may be before it is useless and store that deadline with your own
+  row. The per-try timeout bounds one call, and the retry policy bounds the total (`max_attempts` times the delay), so
+  pick a policy whose total fits inside the deadline.
+- **Reject expired or superseded results by request id.** Keep the `request_id` that `request_decision` returned on the
+  entity (or use the `tag`). When the result arrives, apply it only if the id is still the one the entity is waiting for
+  and the deadline has not passed. A newer request replaces the stored id, so an older answer finds a different id and
+  is dropped. Delete the result row either way.
+- **Deterministic fallback.** Every entity has a rule that needs no provider: the previous decision, a fixed default or a
+  simple heuristic. Use it while a request is in flight, after a `Failed` outcome, and after a rejected result. The
+  loop must behave the same with the provider switched off.
+- **Per-entity cadence and in-flight limits.** Allow at most one request in flight per entity, and a minimum time between
+  requests for it. Skip the call when one is pending or the last one is too recent, and cap the number of requests in
+  flight across the module. Without that, a busy loop turns into a flood of calls.
+- **Tests.** Cover the loop with a fake decider that returns fixed decisions, so the validation, the deadline, the
+  request id check and the fallback are tested without a network. Test the provider path (the request you build, the
+  answers you map, a refusal, a rejected key, an unreachable endpoint) with real-provider integration tests that run by
+  hand and never in CI. `scripts/live-check.sh` in this crate is one of those. The fake belongs in your tests or
+  examples: the crate ships no mock provider.
+
+Cost controls are optional and only make sense for a provider that publishes explicit limits (a rate limit, a quota or a
+price per call). If yours does, count requests per window in a table of your own and stop queueing past your budget,
+using the fallback instead.
+
+## Live check
+
+`scripts/live-check.sh` calls Jev and OpenAI Decisions through the `decision-live-check` example module. It runs by
+hand with real keys and is not part of CI. It covers each question kind, a refusal, a missing key, a rejected key, an
+unreachable endpoint and the latency of each call.
+
+```bash
+STDB_DECISION_JEV_API_KEY="$YOUR_JEV_KEY" STDB_DECISION_OPENAI_API_KEY="$YOUR_OPENAI_KEY" \
+  rust/libs/stdb-decision/scripts/live-check.sh my-live-check-db
+```
+
+- It needs `spacetime` and a running server (`local` unless `SPACETIME_SERVER` names another). Use a database name that
+  you can throw away.
+- It builds the module without a key. A provider whose variable is not set in your shell is skipped.
+- The keys reach the module only through the app env (`spacetime publish --env-only`). The script never prints a key,
+  never writes one to disk and discards the output of `spacetime publish`. Do not run it with `set -x`.
+- The rejected key and unreachable endpoint stages use an obviously fake key and a `.invalid` host, and the last step
+  removes those values. The refusal case asks about something the text cannot answer: a provider that answers anyway
+  is reported as a note, not a failure.
+- The first stage publishes with no keys and expects the `E404` that names the missing variable.
+
 ## Tables and procedures
 
 All tables are private and the crate has no views. Requests and results can hold text that your module built from
 data a client must not see, so expose what clients need through your own view (see the
-[queue example](https://github.com/rafaelGuerreiro/spacetimedb-libs/blob/v0.3.0/rust/examples/decision-queue/src/lib.rs)).
+[queue example](https://github.com/rafaelGuerreiro/spacetimedb-libs/blob/master/rust/examples/decision-queue/src/lib.rs)).
 
 | Name | Kind | Feature | Purpose |
 |---|---|---|---|
@@ -345,10 +407,23 @@ data a client must not see, so expose what clients need through your own view (s
 | `stdb_decision_result_v1` | private table | `queue` | outcome of each request |
 | `stdb_decision_attempt_run_v1` | scheduled procedure | `queue` | calls the provider, saves the result, emits the signal; clients can't call it |
 
+## Timeouts
+
+A procedure's HTTP request has a default timeout of 30 seconds, and SpacetimeDB clamps any timeout a procedure asks
+for to 180 seconds. The call holds its procedure instance until it ends, and an abandoned call keeps holding it, so
+the crate sets its own per-try timeout instead of relying on the 30 second default.
+
+- The default is 10 seconds: a decision answers in a few seconds, and 10 leaves headroom while freeing the instance three
+  times sooner than the platform default. Change it with `DecisionCredentials::timeout`, from 1 to 180 seconds. A larger
+  value is rejected with an error that names the field, because the host would cut it to 180 seconds without telling you.
+- The timeout covers the whole call, from the first byte sent to the last byte received. A call that runs out of time
+  is a transient failure, so a queued request with a retry policy tries again.
+- The retry delay is at least the timeout (see [Retry](#retry)).
+
 ## Limits
 
-- SpacetimeDB cuts a procedure's HTTP request off at 500 ms. A slower answer fails with an error (and is tried
-  again if the request has a retry policy).
+- Procedures run on a pool of instances that is separate from the one that runs reducers, so a slow provider does not
+  block reducers. See [Timeouts](#timeouts).
 - An error from the provider carries only the status code. The body goes to the module's debug log with the API key
   replaced by `[redacted]`, because a provider can echo the key.
 - `spacetime build` runs `wasm-opt` on release builds when it is installed. `wasm-opt` 133 writes imports in a compact

@@ -1,5 +1,5 @@
 use crate::{DecisionCredentials, DecisionProviderV1, DecisionQuestionV1, DecisionRequestV1, DecisionResponseV1, jev, openai};
-use spacetimedb::{ProcedureContext, http::Request};
+use spacetimedb::{ProcedureContext, TimeDuration, http::{Request, Timeout}};
 use stdb_error::{DbError, DbResult, ErrorMapper};
 
 const SNIPPET_CHARS: usize = 500;
@@ -11,6 +11,9 @@ const SNIPPET_CHARS: usize = 500;
 /// `.map_err(|err| err.to_string())` or let it panic, as fits your API.
 pub trait DecisionProcedureExt {
     /// Sends `request` with `credentials`, which your procedure builds from `ctx.env` for each call.
+    ///
+    /// The HTTP call ends after the credentials' timeout (10 seconds unless [`DecisionCredentials::timeout`] says
+    /// otherwise) and fails with a transient error. The procedure holds its instance until then.
     fn decide(&self, credentials: &DecisionCredentials, request: &DecisionRequestV1) -> DbResult<DecisionResponseV1>;
 }
 
@@ -69,10 +72,10 @@ fn send(
         .uri(endpoint_url)
         .header("Authorization", format!("Bearer {}", credentials.api_key()))
         .header("Content-Type", "application/json")
+        .extension(Timeout::from(TimeDuration::from(credentials.timeout_value())))
         .body(body)
         .map_err(|err| Failure::permanent(err.map_internal_error_ctx(format!("failed to build the {label} request"))))?;
 
-    // SpacetimeDB cuts a procedure's HTTP request off at 500 ms, so a slow answer surfaces as this error.
     let response = ctx.http.send(http_request).map_err(|err| {
         Failure::transient(err.map_internal_error_ctx(format!("request to {label} at {endpoint_url} failed")))
     })?;
@@ -99,7 +102,6 @@ fn interpret_response(
         log::debug!("{label} error response: status={status}, body={}", snippet(body, api_key));
         return Err(match status {
             429 => Failure::transient(DbError::RateLimited(format!("{label} rate limit reached"))),
-            // A timeout or a provider-side error (Jev uses 529 for "overloaded") can pass on a later try.
             408 | 500..=599 => Failure::transient(DbError::internal(format!("{label} returned status {status}"))),
             _ => Failure::permanent(DbError::internal(format!("{label} returned status {status}"))),
         });

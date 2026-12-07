@@ -1,13 +1,16 @@
 use crate::types::validate_text;
-use std::fmt;
+use std::{fmt, time::Duration};
 use stdb_error::{DbError, DbResult};
-use stdb_validate::ValidationError;
+use stdb_validate::{ValidationError, validate};
 
 const MAX_API_KEY_LEN: usize = 512;
 const MAX_URL_LEN: usize = 2_048;
 const MAX_MODEL_LEN: usize = 256;
+const MIN_TIMEOUT_MILLIS: u64 = 1_000;
+const MAX_TIMEOUT_MILLIS: u64 = 180_000;
+const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// What a call needs to reach a provider: the API key and, optionally, another endpoint and model.
+/// What a call needs to reach a provider: the API key and, optionally, another endpoint, model and timeout.
 ///
 /// The crate builds it from values your module reads from `spacetimedb::env`, uses it for one call and drops it.
 /// It is not a `SpacetimeType` and no table holds it, so the key never reaches a row. `Debug` hides the key.
@@ -18,6 +21,7 @@ pub struct DecisionCredentials {
     api_key: String,
     endpoint_url: Option<String>,
     model: Option<String>,
+    timeout: Duration,
 }
 
 impl DecisionCredentials {
@@ -30,6 +34,7 @@ impl DecisionCredentials {
             api_key,
             endpoint_url: None,
             model: None,
+            timeout: DEFAULT_TIMEOUT,
         })
     }
 
@@ -48,6 +53,7 @@ impl DecisionCredentials {
             api_key,
             endpoint_url: None,
             model: None,
+            timeout: DEFAULT_TIMEOUT,
         })
     }
 
@@ -71,12 +77,33 @@ impl DecisionCredentials {
         Ok(self)
     }
 
+    /// Gives up on one HTTP call after `timeout`, counted from the first byte sent to the last byte received. The
+    /// default is 10 seconds. The range is 1 to 180 seconds: SpacetimeDB cuts a procedure's HTTP request off at 180
+    /// seconds and silently clamps anything above, so a larger value is rejected instead of being cut short unnoticed.
+    ///
+    /// The call holds a procedure instance until it ends, so a short timeout frees it sooner when a provider hangs.
+    /// A queued request never retries sooner than this value, see [`DecisionRetryV1`](crate::DecisionRetryV1).
+    pub fn timeout(mut self, timeout: Duration) -> DbResult<Self> {
+        let millis = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
+        validate()
+            .number()
+            .name("timeout")
+            .range(MIN_TIMEOUT_MILLIS..=MAX_TIMEOUT_MILLIS)
+            .validate(millis)?;
+        self.timeout = timeout;
+        Ok(self)
+    }
+
     pub(crate) fn api_key(&self) -> &str {
         &self.api_key
     }
 
     pub(crate) fn endpoint_url_or<'a>(&'a self, default: &'a str) -> &'a str {
         self.endpoint_url.as_deref().unwrap_or(default)
+    }
+
+    pub(crate) fn timeout_value(&self) -> Duration {
+        self.timeout
     }
 
     pub(crate) fn model_or<'a>(&'a self, default: &'a str) -> &'a str {
@@ -90,6 +117,7 @@ impl fmt::Debug for DecisionCredentials {
             .field("api_key", &"<redacted>")
             .field("endpoint_url", &self.endpoint_url)
             .field("model", &self.model)
+            .field("timeout", &self.timeout)
             .finish()
     }
 }
@@ -141,6 +169,19 @@ mod tests {
 
         assert_eq!(credentials.endpoint_url_or("https://default"), "https://default");
         assert_eq!(credentials.model_or("default-model"), "default-model");
+    }
+
+    #[test]
+    fn the_timeout_defaults_to_ten_seconds_and_must_stay_within_the_host_cap() {
+        let credentials = DecisionCredentials::new("key").unwrap();
+        assert_eq!(credentials.timeout_value(), Duration::from_secs(10));
+
+        for ok in [Duration::from_secs(1), Duration::from_secs(180)] {
+            assert_eq!(credentials.clone().timeout(ok).unwrap().timeout_value(), ok);
+        }
+        for bad in [Duration::from_millis(999), Duration::from_millis(180_001)] {
+            assert!(credentials.clone().timeout(bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

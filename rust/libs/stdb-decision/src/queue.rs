@@ -12,11 +12,9 @@ use stdb_validate::{ValidateExt, validate};
 const MAX_TAG_LEN: usize = 256;
 const MAX_CREDENTIAL_REF_LEN: usize = 128;
 const MAX_ATTEMPTS: u32 = 10;
-// An attempt is a few short transactions plus one HTTP call that the platform cuts off at 500 ms. The next
-// attempt must not start while the previous one can still be running, so the delay has a floor well above that.
 const MIN_RETRY_DELAY_MILLIS: u64 = 2_000;
 const MAX_RETRY_DELAY_MILLIS: u64 = 3_600_000;
-const DEFAULT_RETRY_DELAY_MILLIS: u64 = 5_000;
+const DEFAULT_RETRY_DELAY_MILLIS: u64 = 10_000;
 
 /// How often a queued request is tried, and how long to wait between tries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, SpacetimeType)]
@@ -24,11 +22,17 @@ pub struct DecisionRetryV1 {
     /// Total tries, from 1 (no retry) to 10.
     pub max_attempts: u32,
     /// Wait between the start of one try and the start of the next, from 2 seconds to 1 hour.
+    ///
+    /// A try never overlaps the next one: when the delay is shorter than the per-try timeout of the credentials
+    /// ([`DecisionCredentials::timeout`]), the request is queued with the timeout as its delay instead of failing.
+    /// The credentials function should return the same timeout on every call, because the floor is applied when the
+    /// request is queued.
     pub delay_millis: u64,
 }
 
 impl DecisionRetryV1 {
-    /// One try. A try that never finishes still ends as a `Failed` outcome after the default delay.
+    /// One try. A try that never finishes still ends as a `Failed` outcome after the default delay of 10 seconds, or
+    /// after the per-try timeout when that is longer.
     pub const ONCE: Self = Self {
         max_attempts: 1,
         delay_millis: DEFAULT_RETRY_DELAY_MILLIS,
@@ -214,7 +218,8 @@ impl DecisionQueueExt for ReducerContext {
         validate_queued(&request, tag, credential_ref, &retry)?;
 
         let provider = request.provider;
-        enqueue_credentials(self, provider, credential_ref)?;
+        let credentials = enqueue_credentials(self, provider, credential_ref)?;
+        let retry = floor_delay(retry, credentials.timeout_value());
 
         let queued = self
             .db
@@ -252,6 +257,14 @@ fn validate_queued(request: &DecisionRequestV1, tag: &str, credential_ref: &str,
         .max(MAX_CREDENTIAL_REF_LEN)
         .validate(credential_ref)?;
     retry.validate()
+}
+
+fn floor_delay(retry: DecisionRetryV1, timeout: Duration) -> DecisionRetryV1 {
+    let timeout_millis = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
+    DecisionRetryV1 {
+        delay_millis: retry.delay_millis.max(timeout_millis),
+        ..retry
+    }
 }
 
 fn key_query(provider: DecisionProviderV1, requester: Identity, credential_ref: &str) -> DecisionKeyQuery {
@@ -494,6 +507,14 @@ mod tests {
         let err = retry(3, 1_999).validate().unwrap_err().to_string();
 
         assert_eq!(err, "E418: Field 'retry.delay_millis' must be at least 2000");
+    }
+
+    #[test]
+    fn a_delay_shorter_than_the_timeout_is_raised_to_it_and_a_longer_one_is_kept() {
+        let timeout = Duration::from_secs(30);
+
+        assert_eq!(floor_delay(retry(3, 5_000), timeout), retry(3, 30_000));
+        assert_eq!(floor_delay(retry(3, 60_000), timeout), retry(3, 60_000));
     }
 
     #[test]

@@ -23,8 +23,11 @@
 //! All tables are private and the crate has no views: requests and results can hold text that your
 //! module built from data a client must not see. Expose what clients need through your own view.
 //!
-//! SpacetimeDB cuts a procedure's HTTP request off at 500 ms, so a slower provider answer fails with
-//! an error instead of hanging the module.
+//! Procedures run on a pool of instances that is separate from the one that runs reducers, so a slow provider
+//! never blocks reducers. A procedure's HTTP request has a default timeout of 30 seconds and a cap of 180 seconds
+//! on any timeout it asks for. The crate sets its own per-try timeout, 10 seconds unless
+//! [`DecisionCredentials::timeout`] says otherwise, so a call that is abandoned frees its instance sooner. A queued
+//! request waits at least that long before it is tried again.
 
 mod answers;
 mod client;
