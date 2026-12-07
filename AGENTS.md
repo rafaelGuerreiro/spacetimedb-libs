@@ -45,6 +45,9 @@ Run fmt, clippy, the tests and the wasm check after every change. Never run `car
   `stdb_deferred_signal_v1`. The row struct is `Stdb<Module><Table>V<N>`, for example `StdbDeferredSignalV1`.
 - Every table is private: set `private` explicitly in `#[table(...)]`. Never use `public`, and keep visibility out of the
   name.
+- Set `cache_policy = required_on_disk` on persisted app tables, including scheduled tables.
+  SpacetimeDB 2.17.0 requires every index on a table with this policy to be a B-tree.
+  If a table has a non-B-tree index, keep the in-memory policy. Preserve index definitions in policy-only changes.
 - Clients read data through views. A view is named `vw_` plus the table name (`vw_ticket_v1`), is declared `public`,
   and returns only rows the caller owns: filter by `ctx.sender()` on an indexed column. A view can also return the rows
   of the caller's group (the caller's match), found through the caller's membership, or an anonymous catalog view that

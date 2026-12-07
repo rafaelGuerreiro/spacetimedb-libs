@@ -33,7 +33,7 @@ mod table {
     use stdb_validate::ValidateExt;
 
     /// A lobby or a match. One row for its whole life.
-    #[table(accessor = stdb_match_v1, name = "stdb_match_v1", private)]
+    #[table(accessor = stdb_match_v1, name = "stdb_match_v1", private, cache_policy = required_on_disk)]
     #[derive(Debug, Clone, PartialEq)]
     pub struct StdbMatchV1 {
         /// Id of the match.
@@ -66,7 +66,7 @@ mod table {
     }
 
     /// One player's seat in one match, and their result once it ended.
-    #[table(accessor = stdb_match_participant_v1, name = "stdb_match_participant_v1", private)]
+    #[table(accessor = stdb_match_participant_v1, name = "stdb_match_participant_v1", private, cache_policy = required_on_disk)]
     #[derive(Debug, Clone, PartialEq)]
     pub struct StdbMatchParticipantV1 {
         /// Id of the seat.
@@ -101,7 +101,7 @@ mod table {
     }
 
     /// One row per live connection. A player is online while any row remains.
-    #[table(accessor = stdb_match_presence_v1, name = "stdb_match_presence_v1", private)]
+    #[table(accessor = stdb_match_presence_v1, name = "stdb_match_presence_v1", private, cache_policy = required_on_disk)]
     #[derive(Debug, Clone, PartialEq)]
     pub struct StdbMatchPresenceV1 {
         /// The connection.
@@ -113,7 +113,7 @@ mod table {
     }
 
     /// The match a player is in, or was in last.
-    #[table(accessor = stdb_match_membership_v1, name = "stdb_match_membership_v1", private)]
+    #[table(accessor = stdb_match_membership_v1, name = "stdb_match_membership_v1", private, cache_policy = required_on_disk)]
     #[derive(Debug, Clone, PartialEq)]
     pub struct StdbMatchMembershipV1 {
         /// The player.
@@ -128,7 +128,7 @@ mod table {
     }
 
     /// The current turn of a turn-based match.
-    #[table(accessor = stdb_match_turn_v1, name = "stdb_match_turn_v1", private)]
+    #[table(accessor = stdb_match_turn_v1, name = "stdb_match_turn_v1", private, cache_policy = required_on_disk)]
     #[derive(Debug, Clone, PartialEq)]
     pub struct StdbMatchTurnV1 {
         /// The match.
@@ -147,7 +147,7 @@ mod table {
     }
 
     /// The join code of a private open match. The code is an unlisted link, not access control.
-    #[table(accessor = stdb_match_code_v1, name = "stdb_match_code_v1", private)]
+    #[table(accessor = stdb_match_code_v1, name = "stdb_match_code_v1", private, cache_policy = required_on_disk)]
     #[derive(Debug, Clone, PartialEq)]
     pub struct StdbMatchCodeV1 {
         /// The code.
@@ -158,7 +158,7 @@ mod table {
     }
 
     /// A player waiting in the queue for a match of their mode.
-    #[table(accessor = stdb_match_ticket_v1, name = "stdb_match_ticket_v1", private)]
+    #[table(accessor = stdb_match_ticket_v1, name = "stdb_match_ticket_v1", private, cache_policy = required_on_disk)]
     #[derive(Debug, Clone, PartialEq)]
     pub struct StdbMatchTicketV1 {
         /// The player. One ticket per player.
@@ -182,6 +182,7 @@ mod table {
         accessor = stdb_match_interval_deadline_v1,
         name = "stdb_match_interval_deadline_v1",
         private,
+        cache_policy = required_on_disk,
         scheduled(stdb_match_interval_deadline_run_v1)
     )]
     #[derive(Debug, Clone, PartialEq)]
