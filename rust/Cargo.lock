@@ -727,6 +727,7 @@ dependencies = [
  "serde_json",
  "spacetimedb",
  "stdb-error",
+ "stdb-macros",
  "stdb-signal",
  "stdb-validate",
 ]

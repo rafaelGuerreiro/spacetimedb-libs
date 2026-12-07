@@ -1,9 +1,11 @@
 //! Workflow 2: a reducer queues the request, and a handler runs when the answer returns.
 //!
-//! Publish it, register a key, then open a ticket and read it back through the view:
+//! The key is the caller's own (`set_my_api_key`) or else the module's env key. Publish it with a key in the shell,
+//! or register one, then open a ticket and read it back through the view:
 //!
 //! ```text
-//! spacetime call <db> set_decision_token '{"openAi": {}}' '"sk-..."'
+//! STDB_DECISION_OPENAI_API_KEY=sk-... spacetime publish <db>
+//! spacetime call <db> set_my_api_key '{"openAi": {}}' '"sk-..."'
 //! spacetime call <db> open_ticket '{"openAi": {}}' '"I cancelled on the 28th and I am still being charged."'
 //! spacetime sql <db> 'SELECT * FROM vw_ticket_v1'
 //! ```
@@ -14,11 +16,11 @@
     reason = "the table, reducer and procedure macros generate undocumented items with fully qualified paths that the lints blame on the attribute"
 )]
 
-use spacetimedb::{Identity, ReducerContext, SpacetimeType, Table, ViewContext, reducer, table, view};
+use spacetimedb::{Identity, ReducerContext, SpacetimeType, Table, ViewContext, env, reducer, table, view};
 use stdb_decision::{
-    DecisionAnswerV1, DecisionChoiceV1, DecisionCompletedV1, DecisionLevelV1, DecisionOutcomeV1, DecisionProviderV1,
-    DecisionQuestionV1, DecisionQueueExt, DecisionRequestV1, DecisionResponseV1, DecisionRetryV1, DecisionTokenExt,
-    stdb_decision_result_v1,
+    DecisionAnswerV1, DecisionChoiceV1, DecisionCompletedV1, DecisionCredentials, DecisionKeyQuery, DecisionLevelV1,
+    DecisionOutcomeV1, DecisionProviderV1, DecisionQuestionV1, DecisionQueueExt, DecisionRequestV1, DecisionResponseV1,
+    DecisionRetryV1, stdb_decision_result_v1,
 };
 use stdb_error::{DbError, DbResult, ResultExt};
 use stdb_signal::Dispatch;
@@ -31,11 +33,81 @@ const TRIAGE_RETRY: DecisionRetryV1 = DecisionRetryV1 {
     delay_millis: 5_000,
 };
 
-/// Whoever publishes the module can register API keys.
-#[table(accessor = admin_v1, name = "admin_v1", private)]
-pub struct AdminV1 {
+/// The publish-time settings. `Option` lets the module publish without a key, and a call then fails with `E404`
+/// that names the missing variable. Declare a key as a plain `String` to refuse the publish instead.
+#[env]
+pub struct Env {
+    pub STDB_DECISION_JEV_API_KEY: Option<String>,
+    pub STDB_DECISION_OPENAI_API_KEY: Option<String>,
+}
+
+/// A key that one user registered for themselves. Private, with no view, so no client can read it back.
+#[table(accessor = user_api_key_v1, name = "user_api_key_v1", private)]
+pub struct UserApiKeyV1 {
     #[primary_key]
-    pub identity: Identity,
+    #[auto_inc]
+    pub key_id: u64,
+    #[index(btree)]
+    pub owner: Identity,
+    pub provider: DecisionProviderV1,
+    pub api_key: String,
+}
+
+/// Saves the caller's own key, replacing the previous one. A caller can only write their own row.
+#[reducer(name = "set_my_api_key")]
+pub fn set_my_api_key(ctx: &ReducerContext, provider: DecisionProviderV1, api_key: String) -> DbResult<()> {
+    DecisionCredentials::new(api_key.as_str())?;
+    delete_user_key(ctx, ctx.sender(), provider);
+    ctx.db
+        .user_api_key_v1()
+        .try_insert(UserApiKeyV1 {
+            key_id: 0,
+            owner: ctx.sender(),
+            provider,
+            api_key,
+        })
+        .map_internal_ctx("failed to save the API key")?;
+    Ok(())
+}
+
+fn delete_user_key(ctx: &ReducerContext, owner: Identity, provider: DecisionProviderV1) {
+    for old in ctx
+        .db
+        .user_api_key_v1()
+        .owner()
+        .filter(owner)
+        .filter(|row| row.provider == provider)
+    {
+        ctx.db.user_api_key_v1().key_id().delete(old.key_id);
+    }
+}
+
+/// Shape "both": the requester's own key, else the module's env key. The reference `"system"` skips the user key.
+/// It runs in the scheduled try too, where `ctx.sender()` is the module, so it reads `query.requester`.
+#[stdb_decision::credentials]
+fn credentials_for(ctx: &ReducerContext, query: &DecisionKeyQuery) -> DbResult<DecisionCredentials> {
+    let user_key = if query.credential_ref == "system" {
+        None
+    } else {
+        ctx.db
+            .user_api_key_v1()
+            .owner()
+            .filter(query.requester)
+            .find(|row| row.provider == query.provider)
+            .map(|row| row.api_key)
+    };
+    if let Some(api_key) = user_key {
+        return DecisionCredentials::new(api_key);
+    }
+
+    match query.provider {
+        DecisionProviderV1::Jev => {
+            DecisionCredentials::require("STDB_DECISION_JEV_API_KEY", ctx.env.STDB_DECISION_JEV_API_KEY())
+        },
+        DecisionProviderV1::OpenAi => {
+            DecisionCredentials::require("STDB_DECISION_OPENAI_API_KEY", ctx.env.STDB_DECISION_OPENAI_API_KEY())
+        },
+    }
 }
 
 #[derive(Debug, PartialEq, SpacetimeType)]
@@ -72,22 +144,6 @@ pub fn vw_ticket_v1(ctx: &ViewContext) -> Vec<TicketV1> {
     ctx.db.ticket_v1().owner().filter(ctx.sender()).collect()
 }
 
-#[reducer(init)]
-pub fn init(ctx: &ReducerContext) {
-    ctx.db.admin_v1().insert(AdminV1 { identity: ctx.sender() });
-}
-
-/// `stdb-decision` has no reducer for the key, so the module decides who may set it.
-#[reducer(name = "set_decision_token")]
-pub fn set_decision_token(ctx: &ReducerContext, provider: DecisionProviderV1, api_key: String) -> DbResult<()> {
-    if ctx.db.admin_v1().identity().find(ctx.sender()).is_none() {
-        return Err(DbError::Forbidden(
-            "only the module owner can set a decision token".to_string(),
-        ));
-    }
-    ctx.register_decision_token(provider, &api_key, None, None)
-}
-
 /// Saves the ticket and queues the triage. Both commit together: if this reducer fails, nothing is queued.
 // Every caller spends the module's API budget. Add a rate limit before you publish this.
 #[reducer(name = "open_ticket")]
@@ -111,7 +167,12 @@ pub fn open_ticket(ctx: &ReducerContext, provider: DecisionProviderV1, text: Str
         .map_internal_ctx("failed to save the ticket")?;
 
     // The tag comes back in the handler, which uses it to find the ticket.
-    ctx.request_decision_with_retry(triage_request(provider, text), &ticket.ticket_id.to_string(), TRIAGE_RETRY)?;
+    ctx.request_decision_with_retry(
+        triage_request(provider, text),
+        &ticket.ticket_id.to_string(),
+        "",
+        TRIAGE_RETRY,
+    )?;
     Ok(())
 }
 
