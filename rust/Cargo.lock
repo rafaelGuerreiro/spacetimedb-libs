@@ -219,6 +219,7 @@ dependencies = [
  "spacetimedb",
  "stdb-decision",
  "stdb-error",
+ "stdb-signal",
 ]
 
 [[package]]

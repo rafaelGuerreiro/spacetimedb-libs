@@ -373,7 +373,9 @@ if it is still wanted.
   procedure, and return. The tick never blocks on the provider.
 - **Explicit deadlines.** Decide how old an answer may be before it is useless and store that deadline with your own
   row. The per-try timeout bounds one call, and `max_attempts` times the effective delay is a planning estimate of the
-  total, not a guarantee, so treat your deadline as the cutoff and pick a policy that usually fits inside it.
+  total, not a guarantee, so treat your deadline as the cutoff and pick a policy that usually fits inside it. Set the
+  per-try timeout (`DecisionCredentials::timeout`) no longer than your deadline, so every call still holding a procedure
+  instance belongs to a request your in-flight cap counts.
 - **Reject expired or superseded results by request id.** Keep the `request_id` that `request_decision` returned on the
   entity (or use the `tag`). When the result arrives, apply it only if the id is still the one the entity is waiting for
   and the deadline has not passed. A newer request replaces the stored id, so an older answer finds a different id and
@@ -398,7 +400,7 @@ using the fallback instead.
 
 `scripts/live-check.sh` calls Jev and OpenAI Decisions through the `decision-live-check` example module. It runs by
 hand with real keys and is not part of CI. It covers each question kind, a refusal, a missing key, a rejected key, an
-unreachable endpoint and the latency of each call.
+unreachable endpoint, the latency of each call, and the queue (see below).
 
 ```bash
 STDB_DECISION_JEV_API_KEY="$YOUR_JEV_KEY" STDB_DECISION_OPENAI_API_KEY="$YOUR_OPENAI_KEY" \
@@ -420,7 +422,16 @@ STDB_DECISION_JEV_API_KEY="$YOUR_JEV_KEY" STDB_DECISION_OPENAI_API_KEY="$YOUR_OP
 - The rejected key and unreachable endpoint stages use an obviously fake key and a `.invalid` host, and the last step
   removes those values. The refusal case asks about something the text cannot answer: a valid provider answer instead of a refusal
   is reported as a note, not a failure.
-- The first stage publishes with no keys and expects the `missing-key` category.
+- The first stage publishes with no keys and expects the `missing-key` category, both for a direct call and for
+  queuing a request.
+- The queue stages use the example's `live_queue_open` and `live_queue_status` procedures. With a real key, a queued
+  request must end as `succeeded`. Against the `.invalid` endpoint, where the example gives each try a 1 second
+  timeout, it must end as `failed` within seconds. In both cases the handler must have run exactly once. The handler
+  keeps only the outcome kind and a run count in a private table, and the script prints only those two values.
+- Set `UPGRADE_BASE_WASM` to a build of the example from the base branch to also run an upgrade stage: it publishes that
+  build to `<database>-upgrade`, queues a request that is waiting for its next try, publishes the current build over
+  it, and expects the request to end as `failed` with one handler run. The base build needs the same two procedures,
+  so build it from a checkout of the base branch that holds a copy of this example, without the `timeout` call.
 - If the last step cannot remove the values, the script says so, tries again on exit and exits with a failure.
 
 ## Tables and procedures
@@ -447,14 +458,13 @@ the crate sets its own per-try timeout instead of relying on the 30 second defau
   value is rejected with an error that names the field, because the host would cut it to 180 seconds without telling you.
 - The timeout covers the whole call, from the first byte sent to the last byte received. A call that runs out of time
   is a transient failure, so a queued request with a retry policy tries again.
-- The retry delay is at least the timeout (see [Retry](#retry)).
+- The retry delay is at least the timeout plus 5 seconds (see [Retry](#retry)).
 
 ## Limits
 
 - Procedures run on a pool of instances that is separate from the one that runs reducers, so a slow provider does not
   block reducers. See [Timeouts](#timeouts).
-- An error from the provider carries only the status code. The body goes to the module's debug log with the API key
-  replaced by `[redacted]`, because a provider can echo the key.
+- An error from the provider carries only the status code. The body is never read or logged.
 - `spacetime build` runs `wasm-opt` on release builds when it is installed. `wasm-opt` 133 writes imports in a compact
   encoding that `spacetime` 2.14.1 can't read, and the publish fails with `invalid leading byte for external kind`.
   This affects any module, not only this crate. Until the CLI reads that encoding, build with `spacetime build -d` or

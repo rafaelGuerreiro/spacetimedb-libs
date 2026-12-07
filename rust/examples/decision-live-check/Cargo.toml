@@ -11,8 +11,9 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
-stdb-decision.workspace = true
+stdb-decision = { workspace = true, features = ["queue"] }
 stdb-error.workspace = true
+stdb-signal.workspace = true
 spacetimedb.workspace = true
 
 [lints]
