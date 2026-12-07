@@ -1,49 +1,42 @@
 //! Workflow 1: a procedure that asks Jev or OpenAI and returns the answer to the caller.
 //!
-//! Publish it, register a key, then call `triage`:
+//! Publish it with a key in the shell, then call `triage`:
 //!
 //! ```text
-//! spacetime call <db> set_decision_token '{"openAi": {}}' '"sk-..."'
+//! STDB_DECISION_OPENAI_API_KEY=sk-... spacetime publish <db>
 //! spacetime call <db> triage '{"openAi": {}}' '"I cancelled on the 28th and I am still being charged."'
 //! ```
 
 #![expect(
-    unused_qualifications,
     missing_docs,
-    reason = "the table, reducer and procedure macros generate undocumented items with fully qualified paths that the lints blame on the attribute"
+    reason = "the env and procedure macros generate undocumented items that the lints blame on the attribute"
 )]
 
-use spacetimedb::{Identity, ProcedureContext, ReducerContext, SpacetimeType, Table, procedure, reducer, table};
+use spacetimedb::{Environment, ProcedureContext, SpacetimeType, env, procedure};
 use stdb_decision::{
-    DecisionAnswerV1, DecisionChoiceV1, DecisionLevelV1, DecisionProcedureExt, DecisionProviderV1, DecisionQuestionV1,
-    DecisionRequestV1, DecisionResponseV1, DecisionTokenExt,
+    DecisionAnswerV1, DecisionChoiceV1, DecisionCredentials, DecisionLevelV1, DecisionProcedureExt, DecisionProviderV1,
+    DecisionQuestionV1, DecisionRequestV1, DecisionResponseV1,
 };
-use stdb_error::{DbError, DbResult};
+use stdb_error::DbResult;
 use stdb_validate::validate;
 
 const MAX_TEXT_LEN: usize = 10_000;
 
-/// Whoever publishes the module can register API keys.
-#[table(accessor = admin_v1, name = "admin_v1", private)]
-pub struct AdminV1 {
-    #[primary_key]
-    pub identity: Identity,
+/// The publish-time settings. `Option` lets the module publish without a key, and a call then fails with `E404`
+/// that names the missing variable. Declare a key as a plain `String` to refuse the publish instead.
+#[env]
+pub struct Env {
+    pub STDB_DECISION_JEV_API_KEY: Option<String>,
+    pub STDB_DECISION_OPENAI_API_KEY: Option<String>,
 }
 
-#[reducer(init)]
-pub fn init(ctx: &ReducerContext) {
-    ctx.db.admin_v1().insert(AdminV1 { identity: ctx.sender() });
-}
-
-/// `stdb-decision` has no reducer for the key, so the module decides who may set it.
-#[reducer(name = "set_decision_token")]
-pub fn set_decision_token(ctx: &ReducerContext, provider: DecisionProviderV1, api_key: String) -> DbResult<()> {
-    if ctx.db.admin_v1().identity().find(ctx.sender()).is_none() {
-        return Err(DbError::Forbidden(
-            "only the module owner can set a decision token".to_string(),
-        ));
+fn credentials_for(env: &Environment, provider: DecisionProviderV1) -> DbResult<DecisionCredentials> {
+    match provider {
+        DecisionProviderV1::Jev => DecisionCredentials::require("STDB_DECISION_JEV_API_KEY", env.STDB_DECISION_JEV_API_KEY()),
+        DecisionProviderV1::OpenAi => {
+            DecisionCredentials::require("STDB_DECISION_OPENAI_API_KEY", env.STDB_DECISION_OPENAI_API_KEY())
+        },
     }
-    ctx.register_decision_token(provider, &api_key, None, None)
 }
 
 #[derive(Debug, PartialEq, SpacetimeType)]
@@ -66,7 +59,10 @@ pub fn triage(ctx: &mut ProcedureContext, provider: DecisionProviderV1, text: St
         .validate(&text)
         .map_err(|err| err.to_string())?;
 
-    let response = ctx.decide(&triage_request(provider, text)).map_err(|err| err.to_string())?;
+    let credentials = credentials_for(&ctx.env, provider).map_err(|err| err.to_string())?;
+    let response = ctx
+        .decide(&credentials, &triage_request(provider, text))
+        .map_err(|err| err.to_string())?;
     triage_from(&response)
 }
 

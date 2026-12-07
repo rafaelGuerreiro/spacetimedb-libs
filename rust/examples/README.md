@@ -23,16 +23,15 @@ spacetime start
 spacetime build -d -p rust/examples/decision-queue
 ```
 
-```bash
-spacetime publish -s local --bin-path rust/target/wasm32-unknown-unknown/debug/example_decision_queue.wasm -y triage-queue
-```
-
-Register an API key. Enum arguments use camelCase variant names: `{"jev": {}}` or `{"openAi": {}}`. Only the identity
-that published the module may set it.
+The API key is set when you publish, from a shell variable that the module declares. Rotate it later with
+`--env-only`.
 
 ```bash
-spacetime call -s local triage-queue set_decision_token '{"openAi": {}}' '"sk-..."'
+STDB_DECISION_OPENAI_API_KEY="$YOUR_KEY" spacetime publish -s local --bin-path rust/target/wasm32-unknown-unknown/debug/example_decision_queue.wasm -y triage-queue
 ```
+
+The queue example also lets a caller register a key of their own with `set_my_api_key`. That key wins over the module's.
+Enum arguments use camelCase variant names: `{"jev": {}}` or `{"openAi": {}}`.
 
 ```bash
 spacetime call -s local triage-queue open_ticket '{"openAi": {}}' '"I cancelled on the 28th and I am still being charged."'
