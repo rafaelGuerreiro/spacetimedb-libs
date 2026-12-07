@@ -54,9 +54,10 @@ Run fmt, clippy, the tests and the wasm check after every change. Never run `car
 - Always set an explicit `name = "..."` on `#[table]`, `#[reducer]`, `#[procedure]` and `#[view]`. SpacetimeDB 2.x
   converts names by default (`foo_v1` becomes `foo_v_1`).
 - Scheduled reducers and procedures also call `ctx.require_internal_access()?` from `stdb-validate`.
-- SpacetimeDB deletes a one-shot (`At`) scheduled row before its reducer or procedure starts. Work that must survive a
-  failed run keeps its state in a separate table (see `stdb-decision`'s request and attempt tables).
-- An interval row stays after a failed run and runs again one interval later. That is a valid retry pattern when the
+- On SpacetimeDB 2.17 the scheduler deletes a one-shot (`At`) reducer row after the call, and a one-shot procedure row
+  before it executes. Work that must survive a failed procedure run keeps its state in a separate table (see
+  `stdb-decision`'s request and attempt tables).
+- An interval row (reducer or procedure) stays after a failed run and runs again one interval later. That is a valid retry pattern when the
   reducer deletes its own row on success (see `stdb-match`).
 
 ## Architecture

@@ -6,7 +6,7 @@ use crate::{
 use spacetimedb::{Identity, Timestamp};
 use std::{
     cmp::Reverse,
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     time::Duration,
 };
 use stdb_error::{DbError, DbResult};
@@ -43,6 +43,11 @@ pub(crate) fn connected(other_connections: usize) -> Option<PresenceChange> {
 
 pub(crate) fn disconnected(remaining_connections: usize) -> Option<PresenceChange> {
     (remaining_connections == 0).then_some(PresenceChange::Offline)
+}
+
+/// Whether the transition ended the match. A deleted lobby counts, because its in-memory state is still `Open`.
+pub(crate) fn ended(session: &Session, effects: &Effects) -> bool {
+    effects.delete_match || session.m.state == MatchStateV1::Ended
 }
 
 pub(crate) fn in_play(part: &StdbMatchParticipantV1) -> bool {
@@ -143,18 +148,29 @@ pub(crate) fn new_group(players: &[Identity], rules: MatchRulesV1, now: Timestam
     Ok((session, effects))
 }
 
-/// Splits off the tickets of players who are in a match already, then takes the `capacity` oldest of the others. The
-/// caller reads the tickets again before every group, because a route call between two groups can seat a queued player.
+/// The tickets of one `form_groups` call, oldest first. Tickets queued while the call runs are not in it.
+pub(crate) fn queue_snapshot(mut tickets: Vec<StdbMatchTicketV1>) -> VecDeque<StdbMatchTicketV1> {
+    tickets.sort_by_key(|ticket| ticket.queue_order);
+    tickets.into()
+}
+
+/// Takes the next `capacity` tickets of the snapshot that `still_waiting` accepts, and consumes every ticket it looks
+/// at, so a route that requeues players cannot make one call consider a ticket twice. `None` when too few valid tickets
+/// remain.
 pub(crate) fn next_group(
-    tickets: Vec<StdbMatchTicketV1>,
+    snapshot: &mut VecDeque<StdbMatchTicketV1>,
     capacity: usize,
-    in_match: impl Fn(Identity) -> bool,
-) -> (Vec<StdbMatchTicketV1>, Option<Vec<StdbMatchTicketV1>>) {
-    let (stale, mut waiting): (Vec<_>, Vec<_>) = tickets.into_iter().partition(|ticket| in_match(ticket.player));
-    waiting.sort_by_key(|ticket| ticket.queue_order);
+    mut still_waiting: impl FnMut(&StdbMatchTicketV1) -> bool,
+) -> Option<Vec<StdbMatchTicketV1>> {
     let capacity = capacity.max(1);
-    let group = (waiting.len() >= capacity).then(|| waiting.into_iter().take(capacity).collect());
-    (stale, group)
+    let mut group = Vec::with_capacity(capacity);
+    while group.len() < capacity {
+        let ticket = snapshot.pop_front()?;
+        if still_waiting(&ticket) {
+            group.push(ticket);
+        }
+    }
+    Some(group)
 }
 
 fn seat_player(session: &mut Session, effects: &mut Effects, player: Identity, now: Timestamp) {
@@ -253,6 +269,16 @@ pub(crate) fn start(session: &mut Session, host: Identity, order: &[ParticipantI
             session.m.match_id,
             session.parts.len(),
             rules.min_players
+        )));
+    }
+    if let Some(away) = session
+        .parts
+        .iter()
+        .find(|part| part.status == ParticipantStatusV1::Disconnected)
+    {
+        return Err(DbError::Conflict(format!(
+            "match {} cannot start while participant {} is disconnected",
+            session.m.match_id, away.participant_id
         )));
     }
     if rules.require_ready && session.parts.iter().any(|part| !part.ready) {
@@ -829,32 +855,52 @@ mod tests {
 
     #[test]
     fn queued_players_form_groups_by_queue_order_even_with_equal_timestamps() {
-        let tickets = vec![ticket(1, 3), ticket(2, 1), ticket(3, 2), ticket(4, 4)];
+        let mut snapshot = queue_snapshot(vec![ticket(1, 3), ticket(2, 1), ticket(3, 2), ticket(4, 4)]);
 
-        let (stale, group) = next_group(tickets, 2, |_| false);
-        assert!(stale.is_empty());
+        let group = next_group(&mut snapshot, 2, |_| true);
         assert_eq!(group_players(group), Some(vec![player(2), player(3)]));
+        let group = next_group(&mut snapshot, 2, |_| true);
+        assert_eq!(group_players(group), Some(vec![player(1), player(4)]));
     }
 
     #[test]
     fn a_short_queue_forms_no_group() {
-        let (_, group) = next_group(vec![ticket(1, 1)], 2, |_| false);
-        assert!(group.is_none());
+        let mut snapshot = queue_snapshot(vec![ticket(1, 1)]);
+        assert!(next_group(&mut snapshot, 2, |_| true).is_none());
     }
 
     #[test]
-    fn a_player_seated_between_two_groups_is_dropped_from_the_queue_not_regrouped() {
-        let mut waiting = vec![ticket(1, 1), ticket(2, 2), ticket(3, 3), ticket(4, 4)];
-        let mut seated: Vec<Identity> = Vec::new();
+    fn a_ticket_that_is_no_longer_valid_is_skipped_not_grouped() {
+        let mut snapshot = queue_snapshot(vec![ticket(1, 1), ticket(2, 2), ticket(3, 3), ticket(4, 4)]);
+        let seated = [player(2)];
 
-        let (_, first) = next_group(waiting.clone(), 2, |p| seated.contains(&p));
-        assert_eq!(group_players(first), Some(vec![player(1), player(2)]));
-        waiting.retain(|t| t.player != player(1) && t.player != player(2));
-        seated.push(player(3));
+        let first = next_group(&mut snapshot, 2, |t| !seated.contains(&t.player));
+        assert_eq!(group_players(first), Some(vec![player(1), player(3)]));
+        assert!(next_group(&mut snapshot, 2, |t| !seated.contains(&t.player)).is_none());
+    }
 
-        let (stale, second) = next_group(waiting, 2, |p| seated.contains(&p));
-        assert_eq!(stale.iter().map(|t| t.player).collect::<Vec<_>>(), vec![player(3)]);
-        assert!(second.is_none());
+    #[test]
+    fn a_route_that_requeues_players_cannot_make_a_call_loop_or_repeat_a_ticket() {
+        let mut snapshot = queue_snapshot((1..=6).map(|n| ticket(n, u64::from(n))).collect());
+        let mut considered: Vec<Identity> = Vec::new();
+        let mut groups = 0;
+
+        while next_group(&mut snapshot, 2, |t| {
+            considered.push(t.player);
+            true
+        })
+        .is_some()
+        {
+            groups += 1;
+            assert!(groups <= 3, "the loop must end with the snapshot");
+        }
+
+        assert_eq!(groups, 3);
+        let mut unique = considered.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), considered.len());
+        assert!(snapshot.is_empty());
     }
 
     #[test]
@@ -1080,6 +1126,47 @@ mod tests {
         let stale = grace_deadline(&mut session, participant_id, disconnects, at(40));
         assert!(stale.changes.is_empty());
         assert_eq!(session.parts.len(), 2);
+    }
+
+    #[test]
+    fn start_refuses_while_a_seated_player_is_disconnected() {
+        let mut rules = turn_rules(2);
+        rules.require_ready = true;
+        let mut session = open_lobby(2, 30);
+        session.m.rules = rules;
+        for part in &mut session.parts {
+            part.ready = true;
+        }
+        player_offline(&mut session, player(2));
+        let away = session
+            .parts
+            .iter()
+            .find(|part| part.player == player(2))
+            .unwrap()
+            .participant_id;
+
+        let err = start(&mut session, player(1), &[1, 2], at(5)).unwrap_err();
+        assert!(
+            matches!(&err, DbError::Conflict(msg) if msg.contains(&format!("participant {away}"))),
+            "{err:?}"
+        );
+        assert_eq!(session.m.state, MatchStateV1::Open);
+
+        player_online(&mut session, player(2));
+        start(&mut session, player(1), &[1, 2], at(6)).unwrap();
+        assert_eq!(session.m.state, MatchStateV1::InProgress);
+    }
+
+    #[test]
+    fn the_last_leave_counts_as_ended_but_an_ordinary_leave_does_not() {
+        let mut session = open_lobby(2, 30);
+
+        let effects = leave(&mut session, player(2), at(1)).unwrap();
+        assert!(!ended(&session, &effects));
+        let effects = leave(&mut session, player(1), at(2)).unwrap();
+        assert!(effects.delete_match);
+        assert_eq!(session.m.state, MatchStateV1::Open);
+        assert!(ended(&session, &effects));
     }
 
     #[test]

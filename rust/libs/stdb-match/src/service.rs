@@ -142,25 +142,19 @@ impl MatchService<'_> {
     }
 
     /// Matches queued players of `rules.mode` into started matches, oldest ticket first, `rules.capacity` players each.
-    /// Players beyond the last full group keep waiting. A ticket whose player is already in a match is deleted. The
-    /// tickets are read again before every group, because the route of one group can seat a player who still waits. The
-    /// seats are shuffled and every player counts as ready. Call it from your own reducer or interval.
+    /// It reads the tickets once and only groups from that snapshot, so a route that requeues players cannot extend the
+    /// call, and tickets added during the call wait for the next one. Each ticket is read again before its group is
+    /// seated and skipped when it is gone, changed mode or the player is in a match (that ticket is deleted). Players
+    /// beyond the last full group keep waiting. The seats are shuffled and every player counts as ready. Call it from your
+    /// own reducer or interval.
     pub fn form_groups(&self, rules: &MatchRulesV1) -> DbResult<Vec<MatchId>> {
         rules.validate()?;
         let tickets = self.ctx.db.stdb_match_ticket_v1();
-        let capacity = usize::from(rules.capacity);
+        let mut snapshot = core::queue_snapshot(tickets.mode().filter(&rules.mode).collect());
         let mut formed = Vec::new();
-        loop {
-            let waiting: Vec<StdbMatchTicketV1> = tickets.mode().filter(&rules.mode).collect();
-            let (stale, group) = core::next_group(waiting, capacity, |player| {
-                self.membership(player).is_some_and(|row| row.active)
-            });
-            for ticket in stale {
-                tickets.player().delete(ticket.player);
-            }
-            let Some(group) = group else {
-                return Ok(formed);
-            };
+        while let Some(group) = core::next_group(&mut snapshot, usize::from(rules.capacity), |ticket| {
+            self.ticket_is_waiting(ticket, &rules.mode)
+        }) {
             let players: Vec<spacetimedb::Identity> = group.iter().map(|ticket| ticket.player).collect();
             for player in &players {
                 tickets.player().delete(*player);
@@ -172,6 +166,22 @@ impl MatchService<'_> {
             self.publish_event(&session, &changes)?;
             formed.push(session.m.match_id);
         }
+        Ok(formed)
+    }
+
+    fn ticket_is_waiting(&self, ticket: &StdbMatchTicketV1, mode: &str) -> bool {
+        let tickets = self.ctx.db.stdb_match_ticket_v1();
+        let Some(current) = tickets.player().find(ticket.player) else {
+            return false;
+        };
+        if current.mode != mode {
+            return false;
+        }
+        if self.membership(current.player).is_some_and(|row| row.active) {
+            tickets.player().delete(current.player);
+            return false;
+        }
+        true
     }
 
     /// Ends the turn of `player` and moves to the next player still in the match.
@@ -397,7 +407,7 @@ impl MatchService<'_> {
         let session = self.commit(session, effects)?;
         Ok(LeaveOutcome {
             match_id,
-            ended: session.m.state == MatchStateV1::Ended,
+            ended: core::ended(&session, effects),
             deleted: effects.delete_match,
         })
     }

@@ -70,6 +70,8 @@ choice of what a missed-turn limit does is always yours.
 | Lifecycle | `on_connect`, `on_disconnect` |
 | Housekeeping | `prune_ended`, and the pure `rank_by_score` |
 
+- `start` returns `E409` naming the participant while any seated player is `Disconnected`, that is while the lobby grace
+  is pending. The host waits for the reconnect or for the grace deadline to remove them.
 - A player is in at most one open or in-progress match. `create` and every join return `E409` while the player is in one.
 - `private` lobbies get an 8-character join code drawn from `ctx.rng()`. The RNG is seeded from the timestamp, so a code
   is an unlisted link, not access control.
@@ -95,8 +97,10 @@ decides who is first even when two players queue in one reducer at the same time
 switches the mode and keeps the place in line. `dequeue(player)` leaves the line and returns whether the player was in it.
 
 `form_groups(&rules)` takes the tickets of `rules.mode`, oldest first, and starts a match for every full group of
-`rules.capacity` players. Players beyond the last full group keep waiting. It reads the tickets again before every
-group, so a route that seats a waiting player while one group starts never puts that player in a second match. Seats are shuffled and every queued player counts
+`rules.capacity` players. Players beyond the last full group keep waiting. It reads the tickets once and only groups
+from that snapshot, so a route that requeues players cannot make one call loop, and tickets queued during the call wait
+for the next call. Before it seats a group it reads each ticket again and skips one that is gone, changed mode, or
+belongs to a player now in a match (that ticket is deleted). Seats are shuffled and every queued player counts
 as ready. The crate owns no queue scheduler: call `form_groups` from your own reducer or interval.
 
 - A player in an open or in-progress match cannot queue (`E409`).
