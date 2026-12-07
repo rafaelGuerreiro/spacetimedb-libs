@@ -53,14 +53,14 @@ The invalid-format message never shows the pattern or the value. The error strin
 
 ## Regex
 
-Enable the `regex` feature (`stdb-validate = { version = "0.4", features = ["regex"] }`). A `Pattern` compiles once, on
+Enable the `regex` feature (`stdb-validate = { version = "0.5", features = ["regex"] }`). A `Pattern` compiles once, on
 first use. An invalid pattern fails with E500, never a panic. Call `Pattern::check()` on each static in a unit test so a
 broken pattern fails in CI.
 
 ## Access checks
 
 `ctx.require_internal_access()`: only internal callers (scheduled reducers and procedures) may call. On `ReducerContext`
-it uses `ctx.sender_auth().is_internal()`. `ProcedureContext` has no `sender_auth` in SpacetimeDB 2.14, so it compares
+it uses `ctx.sender_auth().is_internal()`. `ProcedureContext` has no `sender_auth` in SpacetimeDB 2.17, so it compares
 sender with the database identity. Both fail with E403 (`DbError::Forbidden`).
 
 ## Upgrading from 0.3

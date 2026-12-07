@@ -5,16 +5,14 @@ answer shape, and get probabilities back. Both providers use the same request an
 
 ```toml
 [dependencies]
-stdb-decision = "0.4.0"
-# or, for the table-backed workflow:
-# stdb-decision = { version = "0.4.0", features = ["queue"] }
+stdb-decision = "0.5.0"
 ```
 
-The latest published version is 0.4.0. To try the unreleased code, depend on this repository:
+For the table-backed workflow, enable the `queue` feature:
 
 ```toml
 [dependencies]
-stdb-decision = { git = "https://github.com/rafaelGuerreiro/spacetimedb-libs", features = ["queue"] }
+stdb-decision = { version = "0.5.0", features = ["queue"] }
 ```
 
 ## Question types
@@ -204,7 +202,7 @@ fn credentials_for(ctx: &ReducerContext, query: &DecisionKeyQuery) -> DbResult<D
 ```
 
 Queue with `ctx.request_decision(request, &tag, SYSTEM_KEY_REF)`, or with `""` for the default. The
-[queue example](https://github.com/rafaelGuerreiro/spacetimedb-libs/blob/master/rust/examples/decision-queue/src/lib.rs)
+[queue example](https://github.com/rafaelGuerreiro/spacetimedb-libs/blob/v0.5.0/rust/examples/decision-queue/src/lib.rs)
 runs this shape.
 
 If you keep keys in your own table:
@@ -445,7 +443,7 @@ STDB_DECISION_JEV_API_KEY="$YOUR_JEV_KEY" STDB_DECISION_OPENAI_API_KEY="$YOUR_OP
 
 All tables are private and the crate has no views. Requests and results can hold text that your module built from
 data a client must not see, so expose what clients need through your own view (see the
-[queue example](https://github.com/rafaelGuerreiro/spacetimedb-libs/blob/master/rust/examples/decision-queue/src/lib.rs)).
+[queue example](https://github.com/rafaelGuerreiro/spacetimedb-libs/blob/v0.5.0/rust/examples/decision-queue/src/lib.rs)).
 
 | Name | Kind | Feature | Purpose |
 |---|---|---|---|

@@ -26,9 +26,9 @@ Runnable example modules live in [`/rust/examples`](rust/examples/README.md).
 
 ```toml
 [dependencies]
-stdb-error = "0.4.0"
-stdb-uuid = "0.4.0"
-stdb-validate = "0.4.0"
+stdb-error = "0.5.0"
+stdb-uuid = "0.5.0"
+stdb-validate = "0.5.0"
 ```
 
 ```rust
@@ -54,7 +54,7 @@ cargo add stdb-error stdb-uuid stdb-validate
 ```
 
 All crates share one version and are released together. While the version is `0.x`, a minor bump may break the API, so
-depend on a matching minor (`"0.4"`) across crates.
+depend on a matching minor (`"0.5"`) across crates.
 
 The release workflow publishes the crates in dependency order (`cargo publish --workspace` handles the ordering).
 
