@@ -47,6 +47,8 @@ Run fmt, clippy, the tests and the wasm check after every change. Never run `car
 - Every table is private: set `private` explicitly in `#[table(...)]`. Never use `public`, and keep visibility out of the
   name.
 - Set `cache_policy = required_on_disk` on persisted app tables, including scheduled tables.
+  SpacetimeDB 2.17.0 requires every index on a table with this policy to be a B-tree.
+  If a table has a non-B-tree index, keep the in-memory policy. Preserve index definitions in policy-only changes.
 - Clients read data through views. A view is named `vw_` plus the table name (`vw_ticket_v1`), is declared `public`,
   and returns only rows the caller owns: filter by `ctx.sender()` on an indexed column.
 - Library crates ship no view for a table that holds secrets (API tokens), only drives a scheduler, or can hold
