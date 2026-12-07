@@ -80,8 +80,7 @@ remaining_seconds() {
   if [ "$left" -le 0 ]; then
     return 1
   fi
-  printf '%d.%03d
-' $((left / 1000)) $((left % 1000))
+  printf '%d.%03d\n' $((left / 1000)) $((left % 1000))
 }
 
 set_env() {
