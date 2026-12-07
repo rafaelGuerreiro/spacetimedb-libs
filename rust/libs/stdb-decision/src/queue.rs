@@ -664,6 +664,14 @@ mod tests {
     }
 
     #[test]
+    fn a_delay_shorter_than_the_timeout_and_start_margin_is_raised_to_them_and_a_longer_one_is_kept() {
+        let timeout = Duration::from_micros(30_000_500);
+
+        assert_eq!(next_try_delay(5_000, timeout), timeout + START_MARGIN);
+        assert_eq!(next_try_delay(60_000, timeout), Duration::from_secs(60));
+    }
+
+    #[test]
     fn a_call_the_host_starts_late_still_answers_after_the_next_try_took_over() {
         let mut row = queued(3);
         assert_eq!(wake(&mut row), Wake::Try);
