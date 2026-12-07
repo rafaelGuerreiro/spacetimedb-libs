@@ -32,7 +32,7 @@ const TRIAGE_RETRY: DecisionRetryV1 = DecisionRetryV1 {
 };
 
 /// Whoever publishes the module can register API keys.
-#[table(accessor = admin_v1, name = "admin_v1", private)]
+#[table(accessor = admin_v1, name = "admin_v1", private, cache_policy = required_on_disk)]
 pub struct AdminV1 {
     #[primary_key]
     pub identity: Identity,
@@ -55,7 +55,7 @@ pub enum TicketStatusV1 {
     Failed(String),
 }
 
-#[table(accessor = ticket_v1, name = "ticket_v1", private)]
+#[table(accessor = ticket_v1, name = "ticket_v1", private, cache_policy = required_on_disk)]
 pub struct TicketV1 {
     #[primary_key]
     #[auto_inc]

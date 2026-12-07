@@ -18,7 +18,7 @@ mod table {
     use spacetimedb::{Timestamp, table};
 
     /// The API token for one provider. The table is private: clients can't subscribe to it.
-    #[table(accessor = stdb_decision_token_v1, name = "stdb_decision_token_v1", private)]
+    #[table(accessor = stdb_decision_token_v1, name = "stdb_decision_token_v1", private, cache_policy = required_on_disk)]
     pub struct StdbDecisionTokenV1 {
         /// Provider the token belongs to.
         #[primary_key]

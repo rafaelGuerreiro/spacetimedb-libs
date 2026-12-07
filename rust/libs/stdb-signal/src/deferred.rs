@@ -19,6 +19,7 @@ mod table {
         accessor = stdb_deferred_signal_v1,
         name = "stdb_deferred_signal_v1",
         private,
+        cache_policy = required_on_disk,
         scheduled(stdb_deferred_signal_run_v1)
     )]
     #[derive(Debug)]

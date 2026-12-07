@@ -24,7 +24,7 @@ use stdb_validate::validate;
 const MAX_TEXT_LEN: usize = 10_000;
 
 /// Whoever publishes the module can register API keys.
-#[table(accessor = admin_v1, name = "admin_v1", private)]
+#[table(accessor = admin_v1, name = "admin_v1", private, cache_policy = required_on_disk)]
 pub struct AdminV1 {
     #[primary_key]
     pub identity: Identity,
