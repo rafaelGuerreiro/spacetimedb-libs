@@ -4,7 +4,8 @@
 use crate::{
     DecisionAnswerV1, DecisionChoiceAnswerV1, DecisionChoiceProbabilityV1, DecisionPredicateAnswerV1, DecisionProviderV1,
     DecisionQuestionKindV1, DecisionQuestionV1, DecisionRefusalAnswerV1, DecisionRequestV1, DecisionResponseV1,
-    DecisionScoreAnswerV1, DecisionScoreProbabilityV1, DecisionUsageV1, answers::{check_answer, parse_failure},
+    DecisionScoreAnswerV1, DecisionScoreProbabilityV1, DecisionUsageV1,
+    answers::{check_answer, parse_failure},
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -380,7 +381,7 @@ mod tests {
 
         let err = parse(response(answers)).unwrap_err().to_string();
 
-        assert!(err.contains("not offered"), "{err}");
+        assert!(err.contains("unknown option"), "{err}");
         assert!(!err.contains("legal"), "{err}");
     }
 

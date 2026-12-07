@@ -439,8 +439,7 @@ fn prepare_call(
     }
 
     let credentials = attempt_credentials(ctx, query)?;
-    schedule_attempt(ctx, request_id, lease(delay_millis, credentials.timeout_value()))
-        .map_err(client::Failure::permanent)?;
+    schedule_attempt(ctx, request_id, lease(delay_millis, credentials.timeout_value())).map_err(client::Failure::permanent)?;
     Ok(Some(credentials))
 }
 
