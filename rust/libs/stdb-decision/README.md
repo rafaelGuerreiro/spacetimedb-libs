@@ -6,8 +6,13 @@ answer shape, and get probabilities back. Both providers use the same request an
 ```toml
 [dependencies]
 stdb-decision = "0.5.0"
-# or, for the table-backed workflow:
-# stdb-decision = { version = "0.5.0", features = ["queue"] }
+```
+
+For the table-backed workflow, enable the `queue` feature:
+
+```toml
+[dependencies]
+stdb-decision = { version = "0.5.0", features = ["queue"] }
 ```
 
 ## Question types
