@@ -45,6 +45,10 @@ jobs:
         run: cargo clippy -p stdb-validate --all-targets --features regex -- -D warnings
       - name: Clippy (wasm32, all features)
         run: cargo clippy --workspace --all-targets --all-features --target wasm32-unknown-unknown -- -D warnings
+      - name: Docs (all features)
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+        run: cargo doc --workspace --all-features --no-deps
 
   test:
     runs-on: ubuntu-latest

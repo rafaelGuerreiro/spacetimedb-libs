@@ -24,6 +24,7 @@ cargo +nightly fmt                                        # format (rustfmt.toml
 cargo test --workspace --all-features                     # native unit tests (all-features covers opt-in features)
 cargo check --workspace --all-features --target wasm32-unknown-unknown  # the target SpacetimeDB modules build for
 cargo clippy --workspace --all-targets --all-features -- -D warnings
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps
 cargo package --workspace --no-verify --allow-dirty --exclude test-signal-route-compat  # packaging dry run
 ```
 
