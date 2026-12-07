@@ -775,9 +775,10 @@ dependencies = [
 name = "stdb-match"
 version = "0.4.0"
 dependencies = [
- "log",
  "spacetimedb",
- "thiserror 2.0.21",
+ "stdb-error",
+ "stdb-signal",
+ "stdb-validate",
 ]
 
 [[package]]
