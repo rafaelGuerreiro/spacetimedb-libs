@@ -286,7 +286,7 @@ fn attempt_credentials(tx: &ReducerContext, query: &DecisionKeyQuery) -> Result<
     hook::credentials(tx, query).map_err(client::Failure::permanent)
 }
 
-fn schedule_attempt(ctx: &ReducerContext, request_id: u64, delay: Duration) -> DbResult<()> {
+fn schedule_attempt(ctx: &ReducerContext, request_id: u64, delay: Duration) -> DbResult<u64> {
     ctx.db
         .stdb_decision_attempt_v1()
         .try_insert(StdbDecisionAttemptV1 {
@@ -294,7 +294,7 @@ fn schedule_attempt(ctx: &ReducerContext, request_id: u64, delay: Duration) -> D
             scheduled_at: (ctx.timestamp + delay).into(),
             request_id,
         })
-        .map(|_| ())
+        .map(|attempt| attempt.attempt_id)
         .map_internal_ctx(format!("failed to schedule a try of decision request {request_id}"))
 }
 
@@ -305,7 +305,9 @@ enum Step {
     /// Call the provider.
     Try {
         request: DecisionRequestV1,
-        credentials: Result<DecisionCredentials, client::Failure>,
+        query: DecisionKeyQuery,
+        recovery_id: u64,
+        delay_millis: u64,
         attempts: u32,
         max_attempts: u32,
     },
@@ -324,11 +326,20 @@ fn run(ctx: &mut ProcedureContext, request_id: u64) -> DbResult<()> {
         },
         Step::Try {
             request,
-            credentials,
+            query,
+            recovery_id,
+            delay_millis,
             attempts,
             max_attempts,
-        } => match credentials.and_then(|credentials| client::attempt(ctx, &credentials, &request)) {
-            Ok(response) => finish(ctx, request_id, DecisionOutcomeV1::Succeeded(response)),
+        } => match ctx
+            .try_with_tx(|tx| prepare_call(tx, &query, request_id, recovery_id, delay_millis))
+            .and_then(|credentials| {
+                credentials
+                    .map(|credentials| client::attempt(ctx, &credentials, &request))
+                    .transpose()
+            }) {
+            Ok(Some(response)) => finish(ctx, request_id, DecisionOutcomeV1::Succeeded(response)),
+            Ok(None) => Ok(()),
             Err(failure) => {
                 log::warn!(
                     "decision request failed: request_id={request_id}, provider={}, try={attempts}/{max_attempts}, error={}",
@@ -336,7 +347,6 @@ fn run(ctx: &mut ProcedureContext, request_id: u64) -> DbResult<()> {
                     failure.error
                 );
                 match settle(&failure, attempts, max_attempts) {
-                    // The next try is already scheduled by `begin_attempt`.
                     Settlement::Retry => Ok(()),
                     Settlement::Finish(outcome) => finish(ctx, request_id, outcome),
                 }
@@ -376,17 +386,18 @@ fn begin_attempt(ctx: &ReducerContext, request_id: u64) -> DbResult<Step> {
         });
     }
 
-    let credentials = attempt_credentials(ctx, &attempt_query(&queued));
-    let timeout = credentials
-        .as_ref()
-        .map_or(Duration::ZERO, DecisionCredentials::timeout_value);
-    let delay = floor_delay(queued.retry.delay_millis, timeout);
     queued.attempts += 1;
     let queued = ctx.db.stdb_decision_request_v1().request_id().update(queued);
-    schedule_attempt(ctx, request_id, delay)?;
+    let recovery_id = schedule_attempt(
+        ctx,
+        request_id,
+        floor_delay(queued.retry.delay_millis, crate::credentials::MAX_TIMEOUT),
+    )?;
 
     Ok(Step::Try {
-        credentials,
+        query: attempt_query(&queued),
+        recovery_id,
+        delay_millis: queued.retry.delay_millis,
         attempts: queued.attempts,
         max_attempts: queued.retry.max_attempts,
         request: queued.request,
@@ -395,6 +406,25 @@ fn begin_attempt(ctx: &ReducerContext, request_id: u64) -> DbResult<Step> {
 
 fn attempt_query(queued: &StdbDecisionRequestV1) -> DecisionKeyQuery {
     key_query(queued.request.provider, queued.requester, &queued.credential_ref)
+}
+
+/// Replace the recovery attempt only after the credentials function returns, so a panic in the hook leaves the
+/// recovery attempt scheduled. If it already fired, this procedure no longer owns the try.
+fn prepare_call(
+    ctx: &ReducerContext,
+    query: &DecisionKeyQuery,
+    request_id: u64,
+    recovery_id: u64,
+    delay_millis: u64,
+) -> Result<Option<DecisionCredentials>, client::Failure> {
+    if !ctx.db.stdb_decision_attempt_v1().attempt_id().delete(recovery_id) {
+        return Ok(None);
+    }
+
+    let credentials = attempt_credentials(ctx, query)?;
+    schedule_attempt(ctx, request_id, floor_delay(delay_millis, credentials.timeout_value()))
+        .map_err(client::Failure::permanent)?;
+    Ok(Some(credentials))
 }
 
 fn finish(ctx: &mut ProcedureContext, request_id: u64, outcome: DecisionOutcomeV1) -> DbResult<()> {

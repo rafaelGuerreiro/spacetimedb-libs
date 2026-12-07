@@ -7,7 +7,7 @@ const MAX_API_KEY_LEN: usize = 512;
 const MAX_URL_LEN: usize = 2_048;
 const MAX_MODEL_LEN: usize = 256;
 const MIN_TIMEOUT: Duration = Duration::from_secs(1);
-const MAX_TIMEOUT: Duration = Duration::from_secs(180);
+pub(crate) const MAX_TIMEOUT: Duration = Duration::from_secs(180);
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// What a call needs to reach a provider: the API key and, optionally, another endpoint, model and timeout.
