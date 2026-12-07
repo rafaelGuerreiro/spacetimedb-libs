@@ -23,10 +23,8 @@ pub struct DecisionRetryV1 {
     pub max_attempts: u32,
     /// Wait between the start of one try and the start of the next, from 2 seconds to 1 hour.
     ///
-    /// A try never overlaps the next one: when the delay is shorter than the per-try timeout of the credentials
-    /// ([`DecisionCredentials::timeout`]), the request is queued with the timeout as its delay instead of failing.
-    /// The credentials function should return the same timeout on every call, because the floor is applied when the
-    /// request is queued.
+    /// Before each HTTP call, the queue schedules the next try using the greater of this delay and the timeout
+    /// returned by the credentials function for the current try ([`DecisionCredentials::timeout`]).
     pub delay_millis: u64,
 }
 
@@ -224,8 +222,7 @@ impl DecisionQueueExt for ReducerContext {
         validate_queued(&request, tag, credential_ref, &retry)?;
 
         let provider = request.provider;
-        let credentials = enqueue_credentials(self, provider, credential_ref)?;
-        let retry = floor_delay(retry, credentials.timeout_value());
+        enqueue_credentials(self, provider, credential_ref)?;
 
         let queued = self
             .db
@@ -265,12 +262,8 @@ fn validate_queued(request: &DecisionRequestV1, tag: &str, credential_ref: &str,
     retry.validate()
 }
 
-fn floor_delay(retry: DecisionRetryV1, timeout: Duration) -> DecisionRetryV1 {
-    let timeout_millis = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
-    DecisionRetryV1 {
-        delay_millis: retry.delay_millis.max(timeout_millis),
-        ..retry
-    }
+fn floor_delay(delay_millis: u64, timeout: Duration) -> Duration {
+    Duration::from_millis(delay_millis).max(timeout)
 }
 
 fn key_query(provider: DecisionProviderV1, requester: Identity, credential_ref: &str) -> DecisionKeyQuery {
@@ -312,7 +305,7 @@ enum Step {
     /// Call the provider.
     Try {
         request: DecisionRequestV1,
-        query: DecisionKeyQuery,
+        credentials: Result<DecisionCredentials, client::Failure>,
         attempts: u32,
         max_attempts: u32,
     },
@@ -331,13 +324,10 @@ fn run(ctx: &mut ProcedureContext, request_id: u64) -> DbResult<()> {
         },
         Step::Try {
             request,
-            query,
+            credentials,
             attempts,
             max_attempts,
-        } => match ctx
-            .try_with_tx(|tx| attempt_credentials(tx, &query))
-            .and_then(|credentials| client::attempt(ctx, &credentials, &request))
-        {
+        } => match credentials.and_then(|credentials| client::attempt(ctx, &credentials, &request)) {
             Ok(response) => finish(ctx, request_id, DecisionOutcomeV1::Succeeded(response)),
             Err(failure) => {
                 log::warn!(
@@ -386,20 +376,25 @@ fn begin_attempt(ctx: &ReducerContext, request_id: u64) -> DbResult<Step> {
         });
     }
 
+    let credentials = attempt_credentials(ctx, &attempt_query(&queued));
+    let timeout = credentials
+        .as_ref()
+        .map_or(Duration::ZERO, DecisionCredentials::timeout_value);
+    let delay = floor_delay(queued.retry.delay_millis, timeout);
     queued.attempts += 1;
     let queued = ctx.db.stdb_decision_request_v1().request_id().update(queued);
-    schedule_attempt(ctx, request_id, Duration::from_millis(queued.retry.delay_millis))?;
+    schedule_attempt(ctx, request_id, delay)?;
 
-    Ok(try_step(queued))
-}
-
-fn try_step(queued: StdbDecisionRequestV1) -> Step {
-    Step::Try {
-        query: key_query(queued.request.provider, queued.requester, &queued.credential_ref),
+    Ok(Step::Try {
+        credentials,
         attempts: queued.attempts,
         max_attempts: queued.retry.max_attempts,
         request: queued.request,
-    }
+    })
+}
+
+fn attempt_query(queued: &StdbDecisionRequestV1) -> DecisionKeyQuery {
+    key_query(queued.request.provider, queued.requester, &queued.credential_ref)
 }
 
 fn finish(ctx: &mut ProcedureContext, request_id: u64, outcome: DecisionOutcomeV1) -> DbResult<()> {
@@ -517,10 +512,10 @@ mod tests {
 
     #[test]
     fn a_delay_shorter_than_the_timeout_is_raised_to_it_and_a_longer_one_is_kept() {
-        let timeout = Duration::from_secs(30);
+        let timeout = Duration::from_micros(30_000_500);
 
-        assert_eq!(floor_delay(retry(3, 5_000), timeout), retry(3, 30_000));
-        assert_eq!(floor_delay(retry(3, 60_000), timeout), retry(3, 60_000));
+        assert_eq!(floor_delay(5_000, timeout), timeout);
+        assert_eq!(floor_delay(60_000, timeout), Duration::from_secs(60));
     }
 
     #[test]
@@ -581,13 +576,6 @@ mod tests {
             }
         }
 
-        fn attempt_query(queued: StdbDecisionRequestV1) -> DecisionKeyQuery {
-            match try_step(queued) {
-                Step::Try { query, .. } => query,
-                _ => unreachable!("try_step always returns a try"),
-            }
-        }
-
         #[test]
         fn the_function_gets_the_sender_at_enqueue_and_the_stored_requester_at_attempt() {
             hook::set_native_credentials(Some(recording_keys));
@@ -596,7 +584,7 @@ mod tests {
             assert_ne!(ctx.sender(), requester);
 
             enqueue_credentials(&ctx, DecisionProviderV1::OpenAi, "team:42").unwrap();
-            attempt_credentials(&ctx, &attempt_query(stored(requester, "team:42"))).unwrap();
+            attempt_credentials(&ctx, &attempt_query(&stored(requester, "team:42"))).unwrap();
 
             let enqueued = key_query(DecisionProviderV1::OpenAi, ctx.sender(), "team:42");
             let attempted = key_query(DecisionProviderV1::OpenAi, requester, "team:42");
@@ -608,7 +596,7 @@ mod tests {
         fn a_key_deleted_before_the_try_ends_the_request_as_failed_with_the_function_error() {
             hook::set_native_credentials(Some(recording_keys));
             let ctx = ReducerContext::__dummy();
-            let query = attempt_query(stored(Identity::from_byte_array([9; 32]), "deleted"));
+            let query = attempt_query(&stored(Identity::from_byte_array([9; 32]), "deleted"));
 
             let failure = attempt_credentials(&ctx, &query).unwrap_err();
 

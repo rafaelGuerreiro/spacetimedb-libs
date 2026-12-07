@@ -1,13 +1,13 @@
 use crate::types::validate_text;
 use std::{fmt, time::Duration};
 use stdb_error::{DbError, DbResult};
-use stdb_validate::{ValidationError, validate};
+use stdb_validate::ValidationError;
 
 const MAX_API_KEY_LEN: usize = 512;
 const MAX_URL_LEN: usize = 2_048;
 const MAX_MODEL_LEN: usize = 256;
-const MIN_TIMEOUT_MILLIS: u64 = 1_000;
-const MAX_TIMEOUT_MILLIS: u64 = 180_000;
+const MIN_TIMEOUT: Duration = Duration::from_secs(1);
+const MAX_TIMEOUT: Duration = Duration::from_secs(180);
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// What a call needs to reach a provider: the API key and, optionally, another endpoint, model and timeout.
@@ -82,14 +82,11 @@ impl DecisionCredentials {
     /// seconds and silently clamps anything above, so a larger value is rejected instead of being cut short unnoticed.
     ///
     /// The call holds a procedure instance until it ends, so a short timeout frees it sooner when a provider hangs.
-    /// A queued request never retries sooner than this value, see [`DecisionRetryV1`](crate::DecisionRetryV1).
+    /// The queue uses this value as a floor for the retry delay.
     pub fn timeout(mut self, timeout: Duration) -> DbResult<Self> {
-        let millis = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
-        validate()
-            .number()
-            .name("timeout")
-            .range(MIN_TIMEOUT_MILLIS..=MAX_TIMEOUT_MILLIS)
-            .validate(millis)?;
+        if !(MIN_TIMEOUT..=MAX_TIMEOUT).contains(&timeout) {
+            return Err(ValidationError::field_invalid("timeout", "must be between 1 and 180 seconds"));
+        }
         self.timeout = timeout;
         Ok(self)
     }
@@ -179,7 +176,7 @@ mod tests {
         for ok in [Duration::from_secs(1), Duration::from_secs(180)] {
             assert_eq!(credentials.clone().timeout(ok).unwrap().timeout_value(), ok);
         }
-        for bad in [Duration::from_millis(999), Duration::from_millis(180_001)] {
+        for bad in [Duration::from_millis(999), Duration::from_micros(180_000_001)] {
             assert!(credentials.clone().timeout(bad).is_err(), "{bad:?}");
         }
     }

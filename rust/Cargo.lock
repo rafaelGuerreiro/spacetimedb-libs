@@ -213,6 +213,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "example-decision-live-check"
+version = "0.4.0"
+dependencies = [
+ "spacetimedb",
+ "stdb-decision",
+ "stdb-error",
+]
+
+[[package]]
 name = "example-decision-procedure"
 version = "0.4.0"
 dependencies = [

@@ -327,10 +327,9 @@ ctx.request_decision_with_retry(triage_request(text), &ticket_id.to_string(), ""
 
 - `max_attempts` is 1 to 10. `delay_millis` is 2 seconds to 1 hour, counted from the start of one try to the start
   of the next.
-- The delay is never shorter than the per-try timeout, so a try never overlaps the next one. A shorter delay is not an
-  error: the request is queued with the timeout as its delay. With the default 10 second timeout, a `delay_millis` of
-  5,000 runs as 10,000. The credentials function should return the same timeout on every call, because the floor is
-  applied when the request is queued.
+- Each try schedules the next one using the greater of `delay_millis` and the timeout returned by the credentials
+  function for that HTTP call. With the default 10-second timeout, a `delay_millis` of 5,000 schedules the next try
+  after 10 seconds.
 - Tried again: no connection, a timeout, a rate limit (429), and provider-side errors (408 and 5xx).
 - Final on the first try: a rejected key or request (other 4xx), a key the credentials function can't supply, and an answer that doesn't parse.
 - SpacetimeDB deletes a scheduled row before its procedure starts. The request therefore lives in its own table

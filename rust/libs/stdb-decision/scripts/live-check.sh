@@ -43,7 +43,8 @@ apply_env() {
   local label="$1" jev="$2" openai="$3" endpoint="$4"
   local -a sets=() unsets=() flags=()
   local pair name value
-  for pair in "STDB_DECISION_JEV_API_KEY=$jev" "STDB_DECISION_OPENAI_API_KEY=$openai"     "STDB_DECISION_LIVE_ENDPOINT_URL=$endpoint"; do
+  for pair in "STDB_DECISION_JEV_API_KEY=$jev" "STDB_DECISION_OPENAI_API_KEY=$openai" \
+    "STDB_DECISION_LIVE_ENDPOINT_URL=$endpoint"; do
     name="${pair%%=*}"
     value="${pair#*=}"
     case "$value" in
@@ -120,22 +121,19 @@ for provider in "${providers[@]}"; do
 done
 
 echo "== rejected key =="
-publish_env_only "fake keys" -u STDB_DECISION_LIVE_ENDPOINT_URL \
-  STDB_DECISION_JEV_API_KEY="$fake_key" STDB_DECISION_OPENAI_API_KEY="$fake_key"
+apply_env "fake keys" "$fake_key" "$fake_key" -
 for provider in "${providers[@]}"; do
   expect "$provider" predicate "returned status 4" "a fake key is rejected with a 4xx status"
 done
 
 echo "== unreachable endpoint =="
-publish_env_only "fake endpoint" STDB_DECISION_LIVE_ENDPOINT_URL="$fake_endpoint" \
-  STDB_DECISION_JEV_API_KEY="$fake_key" STDB_DECISION_OPENAI_API_KEY="$fake_key"
+apply_env "fake endpoint" "$fake_key" "$fake_key" "$fake_endpoint"
 for provider in "${providers[@]}"; do
   expect "$provider" predicate "failed" "an unreachable endpoint fails the call"
 done
 
 echo "== cleanup =="
-publish_env_only "remove the fake values" -u STDB_DECISION_LIVE_ENDPOINT_URL -u STDB_DECISION_JEV_API_KEY \
-  -u STDB_DECISION_OPENAI_API_KEY
+apply_env "remove the fake values" - - -
 echo "removed the fake values; the database $database is kept, delete it with: spacetime delete -s $server $database"
 
 if [ "$failures" -gt 0 ]; then
