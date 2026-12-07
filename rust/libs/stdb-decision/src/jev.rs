@@ -128,9 +128,7 @@ pub(crate) fn parse_response(questions: &[DecisionQuestionV1], body: &[u8]) -> D
     }
 
     if !response.answers.is_empty() {
-        return Err(DbError::internal(format!(
-            "Jev response has an answer for a question that was not asked"
-        )));
+        return Err(DbError::internal("Jev response has an answer for a question that was not asked".to_string()));
     }
 
     Ok(DecisionResponseV1 {
