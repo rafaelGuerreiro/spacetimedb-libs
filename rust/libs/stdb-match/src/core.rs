@@ -173,6 +173,12 @@ pub(crate) fn next_group(
     Some(group)
 }
 
+/// Whether `current` is still the ticket the snapshot saw: same mode and the same queue position. A player who left and
+/// queued again holds a new ticket that must wait for the next call.
+pub(crate) fn is_same_ticket(snapshot: &StdbMatchTicketV1, current: &StdbMatchTicketV1, mode: &str) -> bool {
+    current.mode == mode && current.queue_order == snapshot.queue_order
+}
+
 fn seat_player(session: &mut Session, effects: &mut Effects, player: Identity, now: Timestamp) {
     let seat = (0..)
         .find(|seat| session.parts.iter().all(|part| part.seat != *seat))
@@ -263,14 +269,6 @@ pub(crate) fn start(session: &mut Session, host: Identity, order: &[ParticipantI
     require_state(&session.m, MatchStateV1::Open)?;
     require_host(session, host)?;
     let rules = &session.m.rules;
-    if session.parts.len() < usize::from(rules.min_players) {
-        return Err(DbError::Conflict(format!(
-            "match {} has {} players, needs {}",
-            session.m.match_id,
-            session.parts.len(),
-            rules.min_players
-        )));
-    }
     if let Some(away) = session
         .parts
         .iter()
@@ -279,6 +277,14 @@ pub(crate) fn start(session: &mut Session, host: Identity, order: &[ParticipantI
         return Err(DbError::Conflict(format!(
             "match {} cannot start while participant {} is disconnected",
             session.m.match_id, away.participant_id
+        )));
+    }
+    if session.parts.len() < usize::from(rules.min_players) {
+        return Err(DbError::Conflict(format!(
+            "match {} has {} players, needs {}",
+            session.m.match_id,
+            session.parts.len(),
+            rules.min_players
         )));
     }
     if rules.require_ready && session.parts.iter().any(|part| !part.ready) {
@@ -864,6 +870,14 @@ mod tests {
     }
 
     #[test]
+    fn a_requeued_player_holds_a_new_ticket_that_is_not_the_snapshot_one() {
+        let seen = ticket(1, 1);
+        assert!(is_same_ticket(&seen, &ticket(1, 1), "duel"));
+        assert!(!is_same_ticket(&seen, &ticket(1, 9), "duel"));
+        assert!(!is_same_ticket(&seen, &ticket(1, 1), "ranked"));
+    }
+
+    #[test]
     fn a_short_queue_forms_no_group() {
         let mut snapshot = queue_snapshot(vec![ticket(1, 1)]);
         assert!(next_group(&mut snapshot, 2, |_| true).is_none());
@@ -1126,6 +1140,26 @@ mod tests {
         let stale = grace_deadline(&mut session, participant_id, disconnects, at(40));
         assert!(stale.changes.is_empty());
         assert_eq!(session.parts.len(), 2);
+    }
+
+    #[test]
+    fn start_names_the_disconnected_player_before_the_headcount() {
+        let mut session = open_lobby(2, 30);
+        session.m.rules = turn_rules(3);
+        session.m.rules.min_players = 3;
+        player_offline(&mut session, player(2));
+        let away = session
+            .parts
+            .iter()
+            .find(|part| part.player == player(2))
+            .unwrap()
+            .participant_id;
+
+        let err = start(&mut session, player(1), &[1, 2], at(5)).unwrap_err();
+        assert!(
+            matches!(&err, DbError::Conflict(msg) if msg.contains(&format!("participant {away}"))),
+            "{err:?}"
+        );
     }
 
     #[test]

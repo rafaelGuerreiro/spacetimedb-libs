@@ -174,7 +174,7 @@ impl MatchService<'_> {
         let Some(current) = tickets.player().find(ticket.player) else {
             return false;
         };
-        if current.mode != mode {
+        if !core::is_same_ticket(ticket, &current, mode) {
             return false;
         }
         if self.membership(current.player).is_some_and(|row| row.active) {
