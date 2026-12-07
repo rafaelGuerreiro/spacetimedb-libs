@@ -13,8 +13,9 @@ esac
 fake_key="fake-key-for-live-check"
 fake_endpoint="https://decisions.invalid/v1/decisions"
 cases=(predicate choice score refusal all)
-answers_pattern='^\[0,"answers=((predicate|choice|score|refusal)(,(predicate|choice|score|refusal)){0,2})"\]$'
-category_pattern='^\[1,"category=(missing-key|rejected|unreachable|rate-limited|provider-error|invalid-request|invalid-response|failed)"\]$'
+ws='[[:space:]]*'
+answers_pattern='^'$ws'\['$ws'0'$ws','$ws'"answers=((predicate|choice|score|refusal)(,(predicate|choice|score|refusal)){0,2})"'$ws'\]'$ws'$'
+category_pattern='^'$ws'\['$ws'1'$ws','$ws'"category=(missing-key|rejected|unreachable|rate-limited|provider-error|invalid-request|invalid-response|failed)"'$ws'\]'$ws'$'
 providers=(jev openai)
 failures=0
 
@@ -125,7 +126,6 @@ probe() {
   end="$(now_millis)"
   PROBE_MILLIS=$((end - start))
   PROBE_RESULT="unrecognized output (exit $status)"
-  output="${output//[[:space:]]/}"
   if [ "$status" -ne 0 ]; then
     return
   fi

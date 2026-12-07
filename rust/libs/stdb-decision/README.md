@@ -346,8 +346,9 @@ ctx.request_decision_with_retry(triage_request(text), &ticket_id.to_string(), ""
 - The first valid answer from any try ends the request, even one that arrives after a later try started.
 - A failure counts only from the latest try. When no other try was started, it ends the request at once. Otherwise
   the request ends as `Failed` when its next scheduled try fires, unless a call still in flight answers first.
-- When every try was started and none reported by the time the next scheduled try fires, the request waits at least
-  185 seconds more for a late answer, then ends as `Failed`. An answer that arrives after the request ended is dropped.
+- When every try was started and no terminal outcome or pending failure was recorded by the time the next scheduled
+  try fires, the request waits at least 185 seconds more for a late answer, then ends as `Failed`. An answer that
+  arrives after the request ended is dropped.
 - `max_attempts` and the delay give a planning estimate, not a wall-clock bound: the timeout raises the effective
   delay, the scheduler can dispatch late, and a try that dies while the credentials function runs is recovered after
   at least 185 seconds. The application deadline is the actual cutoff.

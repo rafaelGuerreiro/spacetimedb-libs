@@ -35,8 +35,8 @@ pub struct DecisionRetryV1 {
     /// - A failure counts only from the latest try. When no other try was started it ends the request at once.
     ///   Otherwise the request ends as `Failed` when its next scheduled try fires, unless a call still in flight
     ///   answers first.
-    /// - When every try was started and none reported by the time the next scheduled try fires, the request waits
-    ///   at least 185 seconds more for a late answer, then ends as `Failed`.
+    /// - When every try was started and no terminal outcome or pending failure was recorded by the time the next
+    ///   scheduled try fires, the request waits at least 185 seconds more for a late answer, then ends as `Failed`.
     /// - An answer that arrives after the request ended is dropped.
     ///
     /// The retry settings give a planning estimate, not a wall-clock bound: the effective delay can be
@@ -170,14 +170,9 @@ mod table {
 
     /// Runs one scheduled try of a request.
     #[procedure(name = "stdb_decision_attempt_run_v1")]
-    #[expect(
-        clippy::panic,
-        reason = "a scheduled procedure has no caller, so a panic is the only way to reach the module log"
-    )]
     pub fn stdb_decision_attempt_run_v1(ctx: &mut ProcedureContext, job: StdbDecisionAttemptV1) {
-        // Nobody reads a scheduled procedure's return value, so a failure is raised as a panic to reach the module log.
         if let Err(err) = run(ctx, job.request_id) {
-            panic!("decision request {} failed to complete: {err}", job.request_id);
+            log::error!("decision request {} failed to complete: {err}", job.request_id);
         }
     }
 }
@@ -327,7 +322,8 @@ fn schedule_attempt(ctx: &ReducerContext, request_id: u64, delay: Duration) -> D
 enum Wake {
     /// Call the provider as the try the request now counts.
     Try,
-    /// Every try was started and none reported. A call may still answer, so the request stays open one more wait.
+    /// Every try was started and no terminal outcome or pending failure was recorded. A call may still answer, so
+    /// the request stays open one more wait.
     Wait,
     /// The request ends as `Failed` with this error.
     Fail(String),
