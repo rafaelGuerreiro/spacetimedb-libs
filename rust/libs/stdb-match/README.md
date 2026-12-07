@@ -122,14 +122,15 @@ new connection that lands before the old one drops, never marks the player disco
   them, unless a new connection restored them first. With a grace of `0` the deadline fires about a second later.
 
 `Disconnected` is a status clients read from the views, not an event. The hooks never run your signal route, so a route
-error cannot reject a connection or undo a disconnect. Every connection counts, including the short one a CLI or HTTP
-call opens, so a player needs a live connection to stay in a lobby.
+error cannot reject a connection or undo a disconnect. SpacetimeDB runs the connection hooks around HTTP calls,
+including CLI SQL queries. A query authenticated as a disconnected player can mark them active and restart their
+grace period when the query ends. Use a separate identity to observe a disconnect in a local test.
 
 ## Events
 
-Every call that changes a match emits one `MatchEventV1` to your `stdb-signal` route, inside the same transaction. The
-crate writes all its rows first and emits last, so a route that calls back into the crate sees consistent state. The
-change and the handler commit or fail together: a route error fails the call, and a failing call leaves no event.
+A match transition emits `MatchEventV1` to your `stdb-signal` route in the same transaction. The crate writes all
+rows before it emits, so a route that calls back into the crate sees consistent state. A route error rolls back the
+transition and handler writes.
 
 ```rust
 #[stdb_signal::route]

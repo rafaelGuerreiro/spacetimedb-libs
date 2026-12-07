@@ -5,8 +5,8 @@
 //! order, the deadline scheduler and the views. Your module owns the game: its tables keyed by `match_id`, what a turn
 //! does and when the game is over.
 //!
-//! - Every transition emits a [`MatchEventV1`] to your `stdb-signal` route in the same transaction as the change, so a route
-//!   error fails the call.
+//! - A match transition emits [`MatchEventV1`] to your `stdb-signal` route in the same transaction. A route error rolls
+//!   back the transition. Connection hooks emit no events.
 //! - Turn and reconnect deadlines are interval rows: a deadline whose transition fails runs again one interval later.
 //! - [`MatchService::enqueue`] and [`MatchService::form_groups`] match queued players into started matches.
 //! - Call [`MatchService::on_connect`] and [`MatchService::on_disconnect`] from your own lifecycle reducers.
