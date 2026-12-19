@@ -25,7 +25,7 @@ stdb-decision = { path = "libs/stdb-decision", version = "0.5.0" }
 stdb-match = { path = "libs/stdb-match", version = "0.5.0" }
 stdb-inventory = { path = "libs/stdb-inventory", version = "0.5.0" }
 
-spacetimedb = { version = "^2.17", features = ["unstable"] }
+spacetimedb = { version = "^2.19", features = ["unstable"] }
 log = "^0.4"
 thiserror = "^2.0"
 regex = "^1"
