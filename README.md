@@ -17,6 +17,7 @@ Contains Rust libraries that provide common backend functionalities for Spacetim
 - **`stdb-decision`**: Jev and OpenAI Decisions API client: call it from a procedure, or queue requests from a reducer
 - **`stdb-inventory`**: Fungible holdings per owner: award, all-or-nothing spend, atomic exchange, and one-time grants
 - **`stdb-match`**: Lobbies, a FIFO queue, match lifecycle, turn deadlines, and reconnect grace. Match events run through `stdb-signal`.
+- **`stdb-push`**: Server-side mobile notifications through FCM HTTP v1, including Apple delivery through APNs.
 
 Each crate is independent. Add only the ones your module needs.
 

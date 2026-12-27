@@ -1,0 +1,24 @@
+[package]
+name = "stdb-push"
+description = "Server-side mobile push notifications over FCM HTTP v1 for SpacetimeDB modules."
+readme = "README.md"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+homepage.workspace = true
+repository.workspace = true
+authors.workspace = true
+license.workspace = true
+keywords = ["spacetimedb", "fcm", "push"]
+categories = ["api-bindings", "game-development"]
+
+[dependencies]
+spacetimedb.workspace = true
+stdb-error.workspace = true
+stdb-validate.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+log.workspace = true
+
+[lints]
+workspace = true

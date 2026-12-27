@@ -244,6 +244,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "example-push"
+version = "0.5.0"
+dependencies = [
+ "spacetimedb",
+ "stdb-error",
+ "stdb-push",
+]
+
+[[package]]
 name = "find-msvc-tools"
 version = "0.1.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -788,6 +797,18 @@ dependencies = [
  "spacetimedb",
  "stdb-error",
  "stdb-signal",
+ "stdb-validate",
+]
+
+[[package]]
+name = "stdb-push"
+version = "0.5.0"
+dependencies = [
+ "log",
+ "serde",
+ "serde_json",
+ "spacetimedb",
+ "stdb-error",
  "stdb-validate",
 ]
 

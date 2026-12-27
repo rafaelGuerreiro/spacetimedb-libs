@@ -1,13 +1,13 @@
 # Examples
 
-Runnable SpacetimeDB modules that use the crates in `libs/`. Each one is a ticket triage: a customer message goes in,
-and a refund probability, the team that should handle it, and an urgency score come out.
+Runnable SpacetimeDB modules that use the crates in `libs/`.
 
 | Example | Shows |
 |---|---|
 | [`decision-procedure`](decision-procedure/src/lib.rs) | `stdb-decision` workflow 1: a procedure asks Jev or OpenAI and returns the answer to the caller |
 | [`decision-queue`](decision-queue/src/lib.rs) | `stdb-decision` workflow 2 (feature `queue`): a reducer queues the request with a retry policy, a `stdb-signal` handler saves the answer on the ticket, and the module's own view shows it to its owner |
 | [`decision-live-check`](decision-live-check/src/lib.rs) | probes and a queue stage for [`live-check.sh`](../libs/stdb-decision/scripts/live-check.sh), which calls both providers by hand with real keys and never runs in CI |
+| [`push`](push/src/lib.rs) | Register an FCM installation and queue a self-targeted test notification. See the [deployment guide](../libs/stdb-push/README.md). |
 
 The examples are workspace members, so `cargo test --workspace` runs their unit tests and
 `cargo check --workspace --target wasm32-unknown-unknown` builds them. They are never published.
