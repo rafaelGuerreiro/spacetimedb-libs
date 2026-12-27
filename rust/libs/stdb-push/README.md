@@ -11,18 +11,24 @@ Keep that identity's credential on the backend. The example's `register_verified
 binding only when SpacetimeDB authenticates the caller as that identity. An unset verifier disables registration.
 The owner uses their own identity to unregister. The token-minting helper requires no access to the verifier credential.
 
-The backend must verify each first claim, reclaim, refresh and token change before it calls
-`register_verified_push_device(owner, installation, token)`. Derive `owner` from an authenticated app session and
-bind the installation and exact token to that session. A client-supplied UUID, FCM token, or account ID is insufficient
-proof. One way to implement the verifier is a possession challenge:
+The backend must verify each first claim, reclaim, refresh and token change. Derive `owner` from an authenticated
+app session and bind the installation and exact token to that session. A client-supplied UUID, FCM token, or account
+ID is insufficient proof. One way to implement the verifier is a possession challenge:
 
-1. Authenticate the user and installation session. Store a short-lived, rate-limited pending claim with a random,
-   single-use nonce bound to the owner, installation, app/project and exact FCM token.
+1. Authenticate the user and installation session, then use the verifier credential to call the example's
+   `read_push_generation(owner, installation)` before issuing the challenge. Store the returned generation with a
+   short-lived, rate-limited pending claim. Bind a random, single-use nonce to that generation, owner, installation,
+   app/project and exact FCM token. Use the generation read by the backend.
 2. Send the nonce in an FCM data message to that token. The app returns it over the authenticated installation
    session. Never disclose the nonce to the claimant in the initial claim response.
-3. Check the exact pending binding and active session, consume the nonce once, then call the reducer with the
-   verified tuple using the backend credential. Invalidate pending claims on logout or account switch and serialize
-   completion with those events so a stale claim cannot recreate a released registration.
+3. Check the exact pending binding and active session, consume the nonce once, and call
+   `register_verified_push_device(owner, installation, expected_generation, token)` through the example reducer
+   with the stored generation. The database advances the generation in the same transaction as the binding.
+   Logout also advances it, even when the first registration has yet to commit.
+4. If the acknowledgement is lost, resend only the same tuple and captured generation. A generation conflict leaves
+   the current binding untouched. It can mean the original write committed, another binding committed, or the owner
+   logged out. Treat it as a terminal outcome for that proof. Start a new authenticated challenge if the session
+   is still active and needs to register. Invalidate pending challenges when their session ends.
 
 Deploy the verifier separately. The example shows the SpacetimeDB trust boundary and requires a verifier that
 actually checks possession. A backend that blindly forwards client-supplied tuples would bypass this boundary.
@@ -39,8 +45,11 @@ actually checks possession. A backend that blindly forwards client-supplied tupl
   from app state. Apply app authorization and rate limits around any client-callable wrapper. Propagate enqueue
   errors to roll back the transaction. The return value counts targeted installations, up to 16 per identity.
 
-The private registry has no client view. Token changes create a new registration id. Pending jobs for removed
-registrations are discarded, and an old response cannot delete a replacement. An FCM HTTP 404 with typed
+The private registry and installation generations have no client views. Each verified write, including a refresh,
+creates a new registration id. Pending jobs for removed
+registrations are discarded, and an old response cannot delete a replacement. Keep generation rows after unregister
+to fence old completions. Production wrappers should authorize the installation ID and rate-limit unregister calls
+because even unregistering a previously unseen installation creates a durable row. An FCM HTTP 404 with typed
 `UNREGISTERED` or an unambiguous typed FCM `INVALID_ARGUMENT` HTTP 400 removes the targeted registration. The 400
 rule applies to the crate's fixed, validated notification shape and excludes generic or mixed payload errors.
 Credential and project failures preserve registrations. Operators can prune old rows by `refreshed_at`.
@@ -113,7 +122,8 @@ registering raw Apple tokens, use a sender with explicit APNs support.
 
 The native tests cover the verifier identity gate, claim recovery, stale lease fencing, retry deadlines and mocked FCM
 transport. Before enabling production sends, verify the backend possession challenge on the target host. Confirm
-direct registration, an incorrect nonce, replay, and cross-account claims fail. Exercise rotation and logout while
-a delivery is in flight. Restart the host before claim and after dispatch to confirm recovery and fencing. Verify
+direct registration, an incorrect nonce, replay, and cross-account claims fail. Delay a verified completion across
+rotation and logout before the first binding. Retry a completion after it commits and verify the generation conflict
+leaves the newer state intact. Exercise rotation and logout while a delivery is in flight. Restart the host before claim and after dispatch to confirm recovery and fencing. Verify
 visible delivery and token refresh on physical Android and iOS devices, and inspect runtime logs for credential and
 token redaction. Deploy the self-send example only in private QA environments.
