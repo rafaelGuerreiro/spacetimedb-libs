@@ -3,12 +3,16 @@
 
 use spacetimedb::{Identity, ProcedureContext, ReducerContext, Uuid, procedure, reducer};
 use stdb_error::DbResult;
-use stdb_push::PushExt;
+use stdb_push::{PushExt, PushGeneration};
 
-/// Reads the generation the authenticated verifier records in the pending possession challenge.
-#[procedure(name = "read_push_generation")]
-pub fn read_push_generation(ctx: &mut ProcedureContext, owner: Identity, installation: Uuid) -> Result<u64, String> {
-    ctx.try_with_tx(|tx| tx.verified_push_generation(owner, installation))
+/// Issues the installation and returns the generation the authenticated verifier records in the pending possession challenge.
+#[procedure(name = "issue_push_installation")]
+pub fn issue_push_installation(
+    ctx: &mut ProcedureContext,
+    owner: Identity,
+    installation: Uuid,
+) -> Result<PushGeneration, String> {
+    ctx.try_with_tx(|tx| tx.issue_push_installation(owner, installation))
         .map_err(|error| error.to_string())
 }
 
@@ -18,7 +22,7 @@ pub fn register_verified_push(
     ctx: &ReducerContext,
     owner: Identity,
     installation: Uuid,
-    expected_generation: u64,
+    expected_generation: PushGeneration,
     token: String,
 ) -> DbResult<()> {
     ctx.register_verified_push_device(owner, installation, expected_generation, token)
@@ -26,7 +30,7 @@ pub fn register_verified_push(
 
 /// Invalidates the caller's pending proofs and removes any active registration when push is disabled.
 #[reducer(name = "unregister_push")]
-pub fn unregister_push(ctx: &ReducerContext, installation: Uuid) -> DbResult<()> {
+pub fn unregister_push(ctx: &ReducerContext, installation: Uuid) {
     ctx.unregister_push_device(installation)
 }
 

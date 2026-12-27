@@ -10,11 +10,12 @@ mod outbox;
 
 pub use outbox::{StdbPushDeliveryV1, StdbPushSweepV1, stdb_push_delivery_v1, stdb_push_sweep_run_v1, stdb_push_sweep_v1};
 
-use spacetimedb::{Identity, ReducerContext, Table, Timestamp, Uuid, env, table};
+use spacetimedb::{Identity, ReducerContext, SpacetimeType, Table, Timestamp, Uuid, env, table};
 use stdb_error::{DbError, DbResult};
 use stdb_validate::{ValidateExt, ValidationError};
 
 const MAX_DEVICES: usize = 16;
+const MAX_ISSUED_INSTALLATIONS: usize = 32;
 
 /// Publish-time FCM configuration. The helper credential is never stored in a table.
 #[env]
@@ -39,20 +40,30 @@ pub struct StdbPushDeviceV1 {
     pub refreshed_at: Timestamp,
 }
 
-/// Retains write ordering for an owner and installation after its active registration is removed.
+/// A verifier-issued installation and its current revision.
 #[table(accessor = stdb_push_generation_v1, name = "stdb_push_generation_v1", private, cache_policy = required_on_disk)]
 pub struct StdbPushGenerationV1 {
-    /// The owner identity and installation UUID, separated by a colon.
     #[primary_key]
-    pub installation_key: String,
-    pub generation: u64,
+    #[auto_inc]
+    pub issuance_id: u64,
+    #[index(btree)]
+    pub owner: Identity,
+    pub installation: Uuid,
+    pub revision: u64,
+}
+
+/// The fence captured before a possession challenge is issued.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, SpacetimeType)]
+pub struct PushGeneration {
+    pub issuance_id: u64,
+    pub revision: u64,
 }
 
 /// Manage verified device bindings and queue deliveries from authorized server code.
 pub trait PushExt {
-    /// Reads the generation the configured verifier must capture when authorizing a claim.
-    /// An installation with no previous writes has generation zero.
-    fn verified_push_generation(&self, owner: Identity, installation: Uuid) -> DbResult<u64>;
+    /// Issues or reads an installation fence for the configured verifier before it sends a challenge.
+    /// When full, the oldest issuance without an active binding is retired to make room.
+    fn issue_push_installation(&self, owner: Identity, installation: Uuid) -> DbResult<PushGeneration>;
 
     /// Commits an exact binding approved by the configured verifier at `expected_generation`.
     /// The verifier authenticates the owner and verifies token possession by the installation.
@@ -61,12 +72,12 @@ pub trait PushExt {
         &self,
         owner: Identity,
         installation: Uuid,
-        expected_generation: u64,
+        expected_generation: PushGeneration,
         token: String,
     ) -> DbResult<()>;
 
-    /// Advances the caller's installation generation and removes its active registration, if any.
-    fn unregister_push_device(&self, installation: Uuid) -> DbResult<()>;
+    /// Retires an issued installation owned by the caller and removes any active registration.
+    fn unregister_push_device(&self, installation: Uuid);
 
     /// Queues a notification to the recipient's currently registered installations and returns the device count.
     /// Call only after applying the application's send authorization and rate limits.
@@ -74,21 +85,46 @@ pub trait PushExt {
 }
 
 impl PushExt for ReducerContext {
-    fn verified_push_generation(&self, owner: Identity, installation: Uuid) -> DbResult<u64> {
+    fn issue_push_installation(&self, owner: Identity, installation: Uuid) -> DbResult<PushGeneration> {
         require_verifier(self.sender(), self.env.STDB_PUSH_REGISTRATION_VERIFIER().as_deref())?;
-        Ok(load_generation(self, owner, installation).generation)
+        let generations = self.db.stdb_push_generation_v1();
+        let issued: Vec<_> = generations.owner().filter(owner).collect();
+        if let Some(existing) = issued.iter().find(|row| row.installation == installation) {
+            return Ok(existing.generation());
+        }
+
+        let retired = issuance_to_retire(&issued, |installation| {
+            self.db
+                .stdb_push_device_v1()
+                .owner()
+                .filter(owner)
+                .any(|row| row.installation == installation)
+        })?;
+        let fence = generations
+            .try_insert(StdbPushGenerationV1 {
+                issuance_id: 0,
+                owner,
+                installation,
+                revision: 0,
+            })
+            .map_err(|_| DbError::internal("failed to issue push installation"))?;
+        if let Some(id) = retired {
+            generations.issuance_id().delete(id);
+        }
+        Ok(fence.generation())
     }
 
     fn register_verified_push_device(
         &self,
         owner: Identity,
         installation: Uuid,
-        expected_generation: u64,
+        expected_generation: PushGeneration,
         token: String,
     ) -> DbResult<()> {
         require_verifier(self.sender(), self.env.STDB_PUSH_REGISTRATION_VERIFIER().as_deref())?;
-        let mut fence = load_generation(self, owner, installation);
-        fence.advance(Some(expected_generation))?;
+        let mut fence = load_generation(self, owner, installation)
+            .ok_or_else(|| DbError::Conflict("push installation is no longer issued".into()))?;
+        fence.advance(expected_generation)?;
 
         self.validate().string().name("token").range(1..=4096).validate(&token)?;
         if !token.bytes().all(|byte| byte.is_ascii_graphic()) {
@@ -123,20 +159,20 @@ impl PushExt for ReducerContext {
         if let Some(id) = current_id {
             devices.registration_id().delete(id);
         }
-        save_generation(self, fence)
+        self.db.stdb_push_generation_v1().issuance_id().update(fence);
+        Ok(())
     }
 
-    fn unregister_push_device(&self, installation: Uuid) -> DbResult<()> {
+    fn unregister_push_device(&self, installation: Uuid) {
         let owner = self.sender();
-        let mut fence = load_generation(self, owner, installation);
-        fence.advance(None)?;
-        save_generation(self, fence)?;
-
+        let Some(fence) = load_generation(self, owner, installation) else {
+            return;
+        };
+        self.db.stdb_push_generation_v1().issuance_id().delete(fence.issuance_id);
         let devices = self.db.stdb_push_device_v1();
         if let Some(row) = devices.owner().filter(owner).find(|row| row.installation == installation) {
             devices.registration_id().delete(row.registration_id);
         }
-        Ok(())
     }
 
     fn queue_push(&self, recipient: Identity, title: &str, body: &str) -> DbResult<usize> {
@@ -144,37 +180,41 @@ impl PushExt for ReducerContext {
     }
 }
 
-fn load_generation(ctx: &ReducerContext, owner: Identity, installation: Uuid) -> StdbPushGenerationV1 {
-    let installation_key = format!("{}:{installation}", owner.to_hex());
-    ctx.db
-        .stdb_push_generation_v1()
-        .installation_key()
-        .find(&installation_key)
-        .unwrap_or(StdbPushGenerationV1 {
-            installation_key,
-            generation: 0,
-        })
+fn load_generation(ctx: &ReducerContext, owner: Identity, installation: Uuid) -> Option<StdbPushGenerationV1> {
+    find_issued(ctx.db.stdb_push_generation_v1().owner().filter(owner), installation)
 }
 
-fn save_generation(ctx: &ReducerContext, fence: StdbPushGenerationV1) -> DbResult<()> {
-    let generations = ctx.db.stdb_push_generation_v1();
-    if fence.generation == 1 {
-        generations
-            .try_insert(fence)
-            .map_err(|_| DbError::internal("failed to store push generation"))?;
-    } else {
-        generations.installation_key().update(fence);
+fn find_issued(mut issued: impl Iterator<Item = StdbPushGenerationV1>, installation: Uuid) -> Option<StdbPushGenerationV1> {
+    issued.find(|row| row.installation == installation)
+}
+
+fn issuance_to_retire(issued: &[StdbPushGenerationV1], mut is_bound: impl FnMut(Uuid) -> bool) -> DbResult<Option<u64>> {
+    if issued.len() < MAX_ISSUED_INSTALLATIONS {
+        return Ok(None);
     }
-    Ok(())
+    issued
+        .iter()
+        .filter(|row| !is_bound(row.installation))
+        .map(|row| row.issuance_id)
+        .min()
+        .map(Some)
+        .ok_or_else(|| DbError::Conflict("push installation limit reached".into()))
 }
 
 impl StdbPushGenerationV1 {
-    fn advance(&mut self, expected: Option<u64>) -> DbResult<()> {
-        if expected.is_some_and(|expected| expected != self.generation) {
+    fn generation(&self) -> PushGeneration {
+        PushGeneration {
+            issuance_id: self.issuance_id,
+            revision: self.revision,
+        }
+    }
+
+    fn advance(&mut self, expected: PushGeneration) -> DbResult<()> {
+        if expected != self.generation() {
             return Err(DbError::Conflict("push installation generation changed".into()));
         }
-        self.generation = self
-            .generation
+        self.revision = self
+            .revision
             .checked_add(1)
             .ok_or_else(|| DbError::internal("push installation generation exhausted"))?;
         Ok(())
@@ -194,43 +234,69 @@ fn require_verifier(sender: Identity, configured: Option<&str>) -> DbResult<()> 
 mod tests {
     use super::*;
 
-    fn initial_fence() -> StdbPushGenerationV1 {
+    fn issued(id: u64) -> StdbPushGenerationV1 {
         StdbPushGenerationV1 {
-            installation_key: "owner:installation".into(),
-            generation: 0,
+            issuance_id: id,
+            owner: Identity::from_byte_array([7; 32]),
+            installation: Uuid::from_random_bytes_v4(u128::from(id).to_be_bytes()),
+            revision: 0,
         }
     }
 
     #[test]
     fn stale_rotation_cannot_overwrite_a_newer_binding() {
-        let mut fence = initial_fence();
-        fence.advance(Some(0)).unwrap();
-        let delayed_rotation = fence.generation;
-        fence.advance(Some(delayed_rotation)).unwrap();
-        assert!(matches!(fence.advance(Some(delayed_rotation)), Err(DbError::Conflict(_))));
-        assert_eq!(fence.generation, 2);
+        let mut fence = issued(1);
+        fence.advance(fence.generation()).unwrap();
+        let delayed = fence.generation();
+        fence.advance(delayed).unwrap();
+        assert!(matches!(fence.advance(delayed), Err(DbError::Conflict(_))));
+        assert_eq!(fence.revision, 2);
     }
 
     #[test]
-    fn logout_fences_pending_registration_even_without_an_active_binding() {
-        for initial_generation in [0, 1] {
-            let mut fence = initial_fence();
-            fence.generation = initial_generation;
-            fence.advance(None).unwrap();
-            assert!(matches!(fence.advance(Some(initial_generation)), Err(DbError::Conflict(_))));
-            assert_eq!(fence.generation, initial_generation + 1);
-        }
+    fn unknown_logout_has_no_issuance_to_retire() {
+        let known = issued(1);
+        assert!(find_issued([known].into_iter(), issued(2).installation).is_none());
+    }
+
+    #[test]
+    fn logout_before_first_binding_fences_delayed_proof_after_reissue() {
+        let original = issued(1);
+        let pending = original.generation();
+        let installation = original.installation;
+        assert_eq!(
+            find_issued([original].into_iter(), installation).unwrap().issuance_id,
+            pending.issuance_id
+        );
+        assert!(find_issued(std::iter::empty(), installation).is_none());
+        let mut replacement = issued(2);
+        replacement.installation = installation;
+        assert!(matches!(replacement.advance(pending), Err(DbError::Conflict(_))));
+        replacement.advance(replacement.generation()).unwrap();
+    }
+
+    #[test]
+    fn issuance_cap_retires_oldest_unbound_slot_and_preserves_active_bindings() {
+        let mut rows: Vec<_> = (1..MAX_ISSUED_INSTALLATIONS as u64).map(issued).collect();
+        assert_eq!(issuance_to_retire(&rows, |_| false).unwrap(), None);
+        rows.push(issued(MAX_ISSUED_INSTALLATIONS as u64));
+        let bound = rows[0].installation;
+        assert_eq!(
+            issuance_to_retire(&rows, |installation| installation == bound).unwrap(),
+            Some(2)
+        );
     }
 
     #[test]
     fn duplicate_completion_does_not_advance_generation() {
-        let mut fence = initial_fence();
-        fence.advance(Some(0)).unwrap();
-        assert!(matches!(fence.advance(Some(0)), Err(DbError::Conflict(_))));
-        assert_eq!(fence.generation, 1);
-        fence.advance(Some(1)).unwrap();
-        assert!(matches!(fence.advance(Some(0)), Err(DbError::Conflict(_))));
-        assert_eq!(fence.generation, 2);
+        let mut fence = issued(1);
+        let pending = fence.generation();
+        fence.advance(pending).unwrap();
+        assert!(matches!(fence.advance(pending), Err(DbError::Conflict(_))));
+        assert_eq!(fence.revision, 1);
+        fence.advance(fence.generation()).unwrap();
+        assert!(matches!(fence.advance(pending), Err(DbError::Conflict(_))));
+        assert_eq!(fence.revision, 2);
     }
 
     #[test]
