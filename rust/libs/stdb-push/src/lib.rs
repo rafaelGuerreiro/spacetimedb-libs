@@ -44,12 +44,19 @@ pub struct StdbPushDeviceV1 {
 #[table(accessor = stdb_push_generation_v1, name = "stdb_push_generation_v1", private, cache_policy = required_on_disk)]
 pub struct StdbPushGenerationV1 {
     #[primary_key]
-    #[auto_inc]
     pub issuance_id: u64,
     #[index(btree)]
     pub owner: Identity,
     pub installation: Uuid,
     pub revision: u64,
+}
+
+/// One persistent high-water mark keeps retired issuance IDs from cycling back.
+#[table(accessor = stdb_push_issuance_v1, name = "stdb_push_issuance_v1", private, cache_policy = required_on_disk)]
+pub struct StdbPushIssuanceV1 {
+    #[primary_key]
+    pub key: u8,
+    pub last_issued: u64,
 }
 
 /// The fence captured before a possession challenge is issued.
@@ -100,9 +107,10 @@ impl PushExt for ReducerContext {
                 .filter(owner)
                 .any(|row| row.installation == installation)
         })?;
+        let issuance_id = allocate_issuance(self)?;
         let fence = generations
             .try_insert(StdbPushGenerationV1 {
-                issuance_id: 0,
+                issuance_id,
                 owner,
                 installation,
                 revision: 0,
@@ -178,6 +186,31 @@ impl PushExt for ReducerContext {
     fn queue_push(&self, recipient: Identity, title: &str, body: &str) -> DbResult<usize> {
         outbox::enqueue(self, recipient, title, body)
     }
+}
+
+fn allocate_issuance(ctx: &ReducerContext) -> DbResult<u64> {
+    const KEY: u8 = 1;
+    let counter = ctx.db.stdb_push_issuance_v1();
+    if let Some(mut row) = counter.key().find(KEY) {
+        row.last_issued = next_issuance(row.last_issued)?;
+        let id = row.last_issued;
+        counter.key().update(row);
+        Ok(id)
+    } else {
+        counter
+            .try_insert(StdbPushIssuanceV1 {
+                key: KEY,
+                last_issued: 1,
+            })
+            .map(|row| row.last_issued)
+            .map_err(|_| DbError::internal("failed to initialize push issuance counter"))
+    }
+}
+
+fn next_issuance(last_issued: u64) -> DbResult<u64> {
+    last_issued
+        .checked_add(1)
+        .ok_or_else(|| DbError::internal("push issuance counter exhausted"))
 }
 
 fn load_generation(ctx: &ReducerContext, owner: Identity, installation: Uuid) -> Option<StdbPushGenerationV1> {
@@ -285,6 +318,12 @@ mod tests {
             issuance_to_retire(&rows, |installation| installation == bound).unwrap(),
             Some(2)
         );
+    }
+
+    #[test]
+    fn issuance_counter_cannot_wrap_to_an_old_id() {
+        assert_eq!(next_issuance(u64::MAX - 1).unwrap(), u64::MAX);
+        assert!(next_issuance(u64::MAX).is_err());
     }
 
     #[test]
