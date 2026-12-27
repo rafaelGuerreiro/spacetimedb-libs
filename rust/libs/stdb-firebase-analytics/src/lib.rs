@@ -113,7 +113,7 @@ fn validate_app_instance_id(app_instance_id: &str) -> DbResult<()> {
 
 fn event_body(timestamp: Timestamp, app_instance_id: &str, name: &str, params: &Map<String, Value>) -> DbResult<String> {
     validate_app_instance_id(app_instance_id)?;
-    validate_name("event.name", name)?;
+    validate_event_name(name)?;
     if params.len() > 25 {
         return Err(ValidationError::field_too_large("event.params", 25));
     }
@@ -144,6 +144,46 @@ fn event_body(timestamp: Timestamp, app_instance_id: &str, name: &str, params: &
         "events": [{ "name": name, "params": params }],
     })
     .to_string())
+}
+
+fn validate_event_name(name: &str) -> DbResult<()> {
+    validate_name("event name", name)?;
+    if matches!(
+        name,
+        "ad_activeview"
+            | "ad_click"
+            | "ad_exposure"
+            | "ad_query"
+            | "ad_reward"
+            | "adunit_exposure"
+            | "app_clear_data"
+            | "app_exception"
+            | "app_install"
+            | "app_remove"
+            | "app_store_refund"
+            | "app_update"
+            | "app_upgrade"
+            | "dynamic_link_app_open"
+            | "dynamic_link_app_update"
+            | "dynamic_link_first_open"
+            | "error"
+            | "first_open"
+            | "first_visit"
+            | "notification_dismiss"
+            | "notification_foreground"
+            | "notification_open"
+            | "notification_receive"
+            | "notification_send"
+            | "os_update"
+            | "session_start"
+            | "user_engagement"
+    ) {
+        return Err(ValidationError::field_invalid(
+            "event name",
+            "is reserved by Firebase Measurement Protocol",
+        ));
+    }
+    Ok(())
 }
 
 fn validate_name(field: &str, name: &str) -> DbResult<()> {

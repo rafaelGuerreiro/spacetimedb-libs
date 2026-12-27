@@ -110,6 +110,7 @@ mod tests {
         let mut params = serde_json::Map::new();
         assert!(event_body(now, "", "valid_event", &params).is_err());
         assert!(event_body(now, "instance", "firebase_reserved", &params).is_err());
+        assert!(event_body(now, "instance", "session_start", &params).is_err());
         params.insert("illegal_type".into(), json!({"nested": true}));
         assert!(event_body(now, "instance", "valid_event", &params).is_err());
     }

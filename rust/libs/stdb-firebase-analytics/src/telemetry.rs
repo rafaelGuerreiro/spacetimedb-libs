@@ -1,6 +1,6 @@
 //! Translate canonical telemetry to Firebase at delivery time.
 
-use crate::{FirebaseAnalyticsExt, MAX_AGE, enqueue, event_body, validate_app_instance_id, validate_name};
+use crate::{FirebaseAnalyticsExt, MAX_AGE, enqueue, event_body, validate_app_instance_id, validate_event_name, validate_name};
 use serde_json::{Map, Value, json};
 use spacetimedb::{Identity, ReducerContext, SpacetimeType, Table, Timestamp};
 use std::collections::BTreeSet;
@@ -92,16 +92,14 @@ pub fn configure_firebase_mapping(
         .max_bytes(128)
         .validate(metric)?;
     let mappings = ctx.db.stdb_firebase_analytics_mapping_v1();
+    let metric = metric.to_owned();
     let Some(mapping) = mapping else {
-        mappings.metric().delete(metric);
+        mappings.metric().delete(&metric);
         return Ok(());
     };
     validate_mapping(&mapping)?;
-    let row = Mapping {
-        metric: metric.into(),
-        mapping,
-    };
-    if mappings.metric().find(metric).is_some() {
+    let row = Mapping { metric, mapping };
+    if mappings.metric().find(&row.metric).is_some() {
         mappings.metric().update(row);
     } else {
         mappings.insert(row);
@@ -110,7 +108,7 @@ pub fn configure_firebase_mapping(
 }
 
 fn validate_mapping(mapping: &FirebaseTelemetryMapping) -> DbResult<()> {
-    validate_name("event name", &mapping.event)?;
+    validate_event_name(&mapping.event)?;
     if mapping.properties.len() + usize::from(mapping.value_parameter.is_some()) > 25 {
         return Err(ValidationError::field_too_large("Firebase parameters", 25));
     }
@@ -142,7 +140,8 @@ fn validate_mapping(mapping: &FirebaseTelemetryMapping) -> DbResult<()> {
 pub fn set_firebase_consent(ctx: &ReducerContext, identity: Identity, app_instance_id: Option<&str>) -> DbResult<()> {
     let consents = ctx.db.stdb_firebase_analytics_consent_v1();
     let previous = consents.identity().find(identity);
-    if let Some(app_instance_id) = app_instance_id {
+    let app_instance_id = app_instance_id.map(str::to_owned);
+    if let Some(app_instance_id) = &app_instance_id {
         validate_app_instance_id(app_instance_id)?;
         if let Some(existing) = consents.app_instance_id().find(app_instance_id) {
             return if existing.identity == identity {
@@ -161,7 +160,7 @@ pub fn set_firebase_consent(ctx: &ReducerContext, identity: Identity, app_instan
     if let Some(app_instance_id) = app_instance_id {
         consents.insert(Consent {
             identity,
-            app_instance_id: app_instance_id.into(),
+            app_instance_id,
             granted_at: ctx.timestamp,
         });
     }
