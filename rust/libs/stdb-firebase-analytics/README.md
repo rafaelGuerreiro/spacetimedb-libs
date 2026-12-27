@@ -35,7 +35,10 @@ and verify event-specific requirements using Google's validation endpoint.
 Call `configure_analytics_consent` with the user's identity and verified Firebase SDK app instance ID after consent.
 Pass no instance ID to revoke the binding and discard pending Firebase sends. The example trusts the configured
 operator to verify this binding. Production apps must enforce their own consent and installation ownership rules.
-Events recorded before the current grant are skipped by the adapter.
+A grant or installation change captures the latest durable telemetry event ID in that transaction. Events recorded
+before that boundary are skipped, including earlier calls in the same reducer. Events recorded after the grant in
+the same reducer can be sent. Reapply timestamp-only grants from an earlier draft before resuming delivery. Their
+queued sends are discarded because their ordering cannot be verified.
 
 The scheduled procedure takes up to 64 canonical events per staging pass. It persists its own checkpoint with the
 translated outbox entries. Missing mappings, missing consent and invalid payloads skip external delivery. A full

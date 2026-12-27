@@ -1,8 +1,13 @@
+#![allow(
+    missing_docs,
+    unused_qualifications,
+    reason = "the table macros generate undocumented accessor traits with fully qualified paths"
+)]
+
 use super::{Identity, TelemetryProperty, TelemetryValue, Timestamp, Uuid};
 use spacetimedb::table;
 
 /// Canonical event history retained independently of provider delivery.
-#[expect(unused_qualifications, reason = "the table macro generates fully qualified paths")]
 #[table(
     accessor = stdb_telemetry_event_v1,
     name = "stdb_telemetry_event_v1",
@@ -30,7 +35,6 @@ pub struct StdbTelemetryEventV1 {
 }
 
 /// One active property snapshot per identity.
-#[expect(unused_qualifications, reason = "the table macro generates fully qualified paths")]
 #[table(
     accessor = stdb_telemetry_user_properties_v1,
     name = "stdb_telemetry_user_properties_v1",
@@ -49,7 +53,6 @@ pub struct StdbTelemetryUserPropertiesV1 {
 }
 
 /// Previously active snapshots retained while referenced by telemetry.
-#[expect(unused_qualifications, reason = "the table macro generates fully qualified paths")]
 #[table(
     accessor = stdb_telemetry_inactive_user_properties_v1,
     name = "stdb_telemetry_inactive_user_properties_v1",
@@ -64,4 +67,16 @@ pub struct StdbTelemetryInactiveUserPropertiesV1 {
     pub identity: Identity,
     /// Property entries in canonical key order.
     pub properties: Vec<TelemetryProperty>,
+}
+
+#[table(
+    accessor = stdb_telemetry_event_watermark_v1,
+    name = "stdb_telemetry_event_watermark_v1",
+    private,
+    cache_policy = required_on_disk
+)]
+pub struct EventWatermark {
+    #[primary_key]
+    pub id: u8,
+    pub last_event: u64,
 }

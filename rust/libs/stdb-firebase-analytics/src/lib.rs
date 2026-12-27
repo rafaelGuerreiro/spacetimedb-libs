@@ -229,7 +229,7 @@ pub fn drain_firebase_events(ctx: &mut ProcedureContext, credentials: Option<(&s
         let Some(claim) = ctx.with_tx(|tx| {
             let outbox = tx.db.stdb_firebase_analytics_event_v1();
             let mut row = outbox.available_at().filter(..=tx.timestamp).next()?;
-            if row.expires_at <= tx.timestamp || row.attempts >= MAX_ATTEMPTS {
+            if row.expires_at <= tx.timestamp || row.attempts >= MAX_ATTEMPTS || telemetry::has_legacy_binding(tx, &row) {
                 outbox.id().delete(row.id);
                 return Some(None);
             }
@@ -241,7 +241,7 @@ pub fn drain_firebase_events(ctx: &mut ProcedureContext, credentials: Option<(&s
             break;
         };
         let Some(claim) = claim else {
-            log::warn!("Firebase Analytics dropped an expired or exhausted event");
+            log::warn!("Firebase Analytics dropped an expired, exhausted or pre-migration event");
             continue;
         };
 

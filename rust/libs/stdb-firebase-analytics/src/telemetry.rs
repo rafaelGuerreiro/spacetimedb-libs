@@ -5,7 +5,10 @@ use serde_json::{Map, Value, json};
 use spacetimedb::{Identity, ReducerContext, SpacetimeType, Table, Timestamp};
 use std::collections::BTreeSet;
 use stdb_error::{DbError, DbResult};
-use stdb_telemetry::{StdbTelemetryEventV1, TelemetryProperty, TelemetryValue, telemetry_events_after, telemetry_properties};
+use stdb_telemetry::{
+    StdbTelemetryEventV1, TelemetryProperty, TelemetryValue, telemetry_event_watermark, telemetry_events_after,
+    telemetry_properties,
+};
 use stdb_validate::{ValidationError, validate};
 
 const STAGING_LIMIT: usize = 64;
@@ -59,6 +62,8 @@ mod tables {
         #[unique]
         pub app_instance_id: String,
         pub granted_at: Timestamp,
+        #[default(None)]
+        pub granted_after: Option<u64>,
     }
 
     #[table(
@@ -144,13 +149,14 @@ pub fn set_firebase_consent(ctx: &ReducerContext, identity: Identity, app_instan
     if let Some(app_instance_id) = &app_instance_id {
         validate_app_instance_id(app_instance_id)?;
         if let Some(existing) = consents.app_instance_id().find(app_instance_id) {
-            return if existing.identity == identity {
-                Ok(())
-            } else {
-                Err(DbError::Conflict(
+            if existing.identity != identity {
+                return Err(DbError::Conflict(
                     "Firebase app instance already bound to another identity".into(),
-                ))
-            };
+                ));
+            }
+            if existing.granted_after.is_some() {
+                return Ok(());
+            }
         }
     }
     if let Some(previous) = previous {
@@ -162,6 +168,7 @@ pub fn set_firebase_consent(ctx: &ReducerContext, identity: Identity, app_instan
             identity,
             app_instance_id,
             granted_at: ctx.timestamp,
+            granted_after: Some(telemetry_event_watermark(ctx)),
         });
     }
     Ok(())
@@ -190,6 +197,18 @@ pub(crate) fn stage_events(ctx: &ReducerContext) -> DbResult<()> {
     Ok(())
 }
 
+fn permits_event(consent: &Consent, event_id: u64) -> bool {
+    consent.granted_after.is_some_and(|watermark| event_id > watermark)
+}
+
+pub(crate) fn has_legacy_binding(ctx: &ReducerContext, row: &crate::StdbFirebaseAnalyticsEventV1) -> bool {
+    ctx.db
+        .stdb_firebase_analytics_consent_v1()
+        .app_instance_id()
+        .find(&row.app_instance_id)
+        .is_some_and(|consent| consent.granted_after.is_none())
+}
+
 fn stage_event(ctx: &ReducerContext, event: &StdbTelemetryEventV1) -> DbResult<()> {
     let expires_at = event.recorded_at + MAX_AGE;
     if expires_at <= ctx.timestamp {
@@ -198,7 +217,7 @@ fn stage_event(ctx: &ReducerContext, event: &StdbTelemetryEventV1) -> DbResult<(
     let Some(consent) = ctx.db.stdb_firebase_analytics_consent_v1().identity().find(event.identity) else {
         return Ok(());
     };
-    if event.recorded_at < consent.granted_at {
+    if !permits_event(&consent, event.id) {
         return Ok(());
     }
     let Some(mapping) = ctx.db.stdb_firebase_analytics_mapping_v1().metric().find(&event.metric) else {
@@ -245,6 +264,46 @@ mod tests {
     use super::*;
     use crate::transport::{Outcome, endpoint, send};
     use spacetimedb::{Uuid, sats::bsatn};
+
+    #[test]
+    fn grant_and_rotation_exclude_earlier_events_with_the_same_timestamp() -> Result<(), Box<dyn std::error::Error>> {
+        let timestamp = Timestamp::from_micros_since_unix_epoch(42);
+        let identity = Identity::from_byte_array([7; 32]);
+        let event = |id| StdbTelemetryEventV1 {
+            id,
+            identity,
+            snapshot_id: Uuid::from_u128(1),
+            recorded_at: timestamp,
+            metric: "tutorial.step".into(),
+            value: TelemetryValue::Integer(3),
+        };
+        let grant = Consent {
+            identity,
+            app_instance_id: "first_installation".into(),
+            granted_at: timestamp,
+            granted_after: Some(10),
+        };
+        assert!(!permits_event(&grant, event(10).id));
+        assert!(permits_event(&grant, event(11).id));
+
+        let rotation = Consent {
+            app_instance_id: "second_installation".into(),
+            granted_after: Some(11),
+            ..grant
+        };
+        let bytes = bsatn::to_vec(&rotation)?;
+        let restored: Consent = bsatn::from_slice(&bytes)?;
+        assert!(!permits_event(&restored, event(10).id));
+        assert!(!permits_event(&restored, event(11).id));
+        assert!(permits_event(&restored, event(12).id));
+
+        let legacy = Consent {
+            granted_after: None,
+            ..restored
+        };
+        assert!(!permits_event(&legacy, event(12).id));
+        Ok(())
+    }
 
     #[test]
     fn persisted_mapping_translates_value_and_only_approved_properties() -> Result<(), Box<dyn std::error::Error>> {

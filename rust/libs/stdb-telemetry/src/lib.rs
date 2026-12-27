@@ -5,6 +5,7 @@ use stdb_error::{DbError, DbResult};
 use stdb_validate::{ValidationError, validate};
 
 mod rows;
+use rows::{EventWatermark, stdb_telemetry_event_watermark_v1};
 pub use rows::{
     StdbTelemetryEventV1, StdbTelemetryInactiveUserPropertiesV1, StdbTelemetryUserPropertiesV1, stdb_telemetry_event_v1,
     stdb_telemetry_inactive_user_properties_v1, stdb_telemetry_user_properties_v1,
@@ -111,18 +112,25 @@ impl TelemetryExt for ReducerContext {
             Some(active) => active.snapshot_id,
             None => self.set_telemetry_user_properties(BTreeMap::new())?,
         };
-        Ok(self
-            .db
-            .stdb_telemetry_event_v1()
-            .insert(StdbTelemetryEventV1 {
-                id: 0,
-                identity,
-                snapshot_id,
-                recorded_at: self.timestamp,
-                metric: metric.into(),
-                value,
-            })
-            .id)
+        let event = self.db.stdb_telemetry_event_v1().insert(StdbTelemetryEventV1 {
+            id: 0,
+            identity,
+            snapshot_id,
+            recorded_at: self.timestamp,
+            metric: metric.into(),
+            value,
+        });
+        let watermarks = self.db.stdb_telemetry_event_watermark_v1();
+        let watermark = EventWatermark {
+            id: 1,
+            last_event: event.id,
+        };
+        if watermarks.id().find(1).is_some() {
+            watermarks.id().update(watermark);
+        } else {
+            watermarks.insert(watermark);
+        }
+        Ok(event.id)
     }
 
     fn set_telemetry_user_properties(&self, properties: BTreeMap<String, TelemetryValue>) -> DbResult<Uuid> {
@@ -232,6 +240,27 @@ pub fn telemetry_properties(ctx: &ReducerContext, snapshot_id: Uuid) -> Option<V
                 .find(snapshot_id)
                 .map(|row| row.properties)
         })
+}
+
+/// Gets the durable high-water mark, including events recorded earlier in this transaction.
+///
+/// Use this to capture the boundary for a new external-delivery grant. Pruning events does not change it.
+pub fn telemetry_event_watermark(ctx: &ReducerContext) -> u64 {
+    let watermarks = ctx.db.stdb_telemetry_event_watermark_v1();
+    if let Some(watermark) = watermarks.id().find(1) {
+        return watermark.last_event;
+    }
+
+    // A module may have recorded events before the watermark table was added.
+    let last_event = ctx
+        .db
+        .stdb_telemetry_event_v1()
+        .iter()
+        .map(|event| event.id)
+        .max()
+        .unwrap_or(0);
+    watermarks.insert(EventWatermark { id: 1, last_event });
+    last_event
 }
 
 /// Reads the next events for an independent backend, in ascending event ID order.
