@@ -1,0 +1,21 @@
+[package]
+name = "stdb-firebase-analytics"
+description = "Durable Firebase Analytics event delivery for SpacetimeDB modules."
+readme = "README.md"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+homepage.workspace = true
+repository.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+log.workspace = true
+serde_json.workspace = true
+spacetimedb.workspace = true
+stdb-error.workspace = true
+stdb-validate.workspace = true
+
+[lints]
+workspace = true
