@@ -4,6 +4,8 @@ use spacetimedb::{
     http::{Body, Request, Response, Timeout},
 };
 use std::time::Duration;
+use stdb_error::DbResult;
+use stdb_validate::{ValidationError, validate};
 
 use crate::PushEnvAccess;
 
@@ -12,7 +14,7 @@ const FCM_ERROR_TYPE: &str = "type.googleapis.com/google.firebase.fcm.v1.FcmErro
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Outcome {
     Sent,
-    Unregistered,
+    InvalidToken,
     Retry(Duration),
     Rejected(&'static str),
 }
@@ -39,6 +41,9 @@ fn send_with(
     body: &str,
     mut send: impl FnMut(Request<String>) -> Result<Response, ()>,
 ) -> Outcome {
+    if validate_notification(title, body).is_err() {
+        return Outcome::Rejected("invalid notification");
+    }
     if project.is_empty()
         || !project
             .bytes()
@@ -78,15 +83,30 @@ fn send_with(
     };
     match response.status().as_u16() {
         200..=299 => Outcome::Sent,
-        404 => {
-            if unregistered(response.into_body()) {
-                Outcome::Unregistered
+        status @ (400 | 404) => {
+            if invalid_token(status, response.into_body()) {
+                Outcome::InvalidToken
             } else {
                 Outcome::Rejected("FCM")
             }
         },
         _ => failure(&response, "FCM"),
     }
+}
+
+pub(crate) fn validate_notification(title: &str, body: &str) -> DbResult<()> {
+    for (name, value, max_bytes) in [("title", title, 200), ("body", body, 500)] {
+        validate()
+            .string()
+            .name(name)
+            .range(1..=max_bytes)
+            .max_bytes(max_bytes)
+            .validate(value)?;
+        if value.chars().any(char::is_control) {
+            return Err(ValidationError::field_invalid(name, "must not contain control characters"));
+        }
+    }
+    Ok(())
 }
 
 fn request(uri: &str, bearer: &str, body: String) -> Result<Request<String>, ()> {
@@ -123,17 +143,26 @@ struct AccessToken {
     access_token: String,
 }
 
-fn unregistered(body: Body) -> bool {
+fn invalid_token(status: u16, body: Body) -> bool {
     let Ok(value) = serde_json::from_slice::<serde_json::Value>(&body.into_bytes()) else {
         return false;
     };
-    value["error"]["details"].as_array().is_some_and(|details| {
-        details
-            .iter()
-            .any(|detail| detail["@type"] == FCM_ERROR_TYPE && detail["errorCode"] == "UNREGISTERED")
-    })
+    let error = &value["error"];
+    let Some(details) = error["details"].as_array() else {
+        return false;
+    };
+    let has_code = |detail: &serde_json::Value, code: &str| detail["@type"] == FCM_ERROR_TYPE && detail["errorCode"] == code;
+    match status {
+        404 => details.iter().any(|detail| has_code(detail, "UNREGISTERED")),
+        // The send path validates the fixed notification payload. Mixed or generic details can still
+        // indicate a different request error, so require an unambiguous FCM-specific response.
+        400 => {
+            error["status"] == "INVALID_ARGUMENT"
+                && matches!(details.as_slice(), [detail] if has_code(detail, "INVALID_ARGUMENT"))
+        },
+        _ => false,
+    }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -190,15 +219,51 @@ mod tests {
     }
 
     #[test]
-    fn expires_only_explicit_unregistered_tokens() {
+    fn expires_explicit_unregistered_tokens_on_404() {
         let detail = format!(r#"{{"error":{{"details":[{{"@type":"{FCM_ERROR_TYPE}","errorCode":"UNREGISTERED"}}]}}}}"#);
-        assert_eq!(simulate(response(404, &detail)), Outcome::Unregistered);
+        assert_eq!(simulate(response(404, &detail)), Outcome::InvalidToken);
         assert_eq!(
             simulate(response(404, r#"{"error":{"status":"NOT_FOUND"}}"#)),
             Outcome::Rejected("FCM")
         );
         assert_eq!(simulate(response(400, &detail)), Outcome::Rejected("FCM"));
         assert_eq!(simulate(response(401, "")), Outcome::Rejected("FCM"));
+    }
+
+    #[test]
+    fn expires_token_specific_400_but_preserves_unrelated_errors() {
+        let detail = format!(r#"{{"@type":"{FCM_ERROR_TYPE}","errorCode":"INVALID_ARGUMENT"}}"#);
+        let field_violation = r#"{"@type":"type.googleapis.com/google.rpc.BadRequest","fieldViolations":[{"field":"message.notification.title"}]}"#;
+        let invalid_argument = |details: &str| format!(r#"{{"error":{{"status":"INVALID_ARGUMENT","details":[{details}]}}}}"#);
+        assert_eq!(simulate(response(400, &invalid_argument(&detail))), Outcome::InvalidToken);
+        for details in [
+            String::new(),
+            field_violation.to_owned(),
+            format!("{detail},{field_violation}"),
+            format!(r#"{{"@type":"{FCM_ERROR_TYPE}","errorCode":"SENDER_ID_MISMATCH"}}"#),
+        ] {
+            assert_eq!(simulate(response(400, &invalid_argument(&details))), Outcome::Rejected("FCM"));
+        }
+        assert_eq!(simulate(response(403, &invalid_argument(&detail))), Outcome::Rejected("FCM"));
+    }
+
+    #[test]
+    fn malformed_payload_never_reaches_the_transport() {
+        let mut calls = 0;
+        let outcome = send_with(
+            "mobile-project",
+            "https://auth.example.test/token",
+            "secret",
+            "device-token",
+            "\u{0000}",
+            "body",
+            |_| {
+                calls += 1;
+                Err(())
+            },
+        );
+        assert_eq!(calls, 0);
+        assert_eq!(outcome, Outcome::Rejected("invalid notification"));
     }
 
     #[test]
