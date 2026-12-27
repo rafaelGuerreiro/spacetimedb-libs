@@ -16,11 +16,7 @@ const MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 // The host caps outbound HTTP at 180 seconds. Leave room for starting the call after the claim commits.
 const LEASE: Duration = Duration::from_secs(185);
 
-#[expect(
-    missing_docs,
-    unused_qualifications,
-    reason = "the table macro generates undocumented items with fully qualified paths"
-)]
+#[expect(unused_qualifications, reason = "the table macro generates fully qualified paths")]
 mod table {
     use spacetimedb::{Timestamp, table};
 
