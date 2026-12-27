@@ -51,8 +51,9 @@ before sending traffic.
 
 The outbox holds up to 1,024 events per database. Enqueue returns `E429` when full. Decide whether to propagate that
 error and roll back the enclosing reducer or continue without analytics. The event timestamp is the enqueue transaction's
-timestamp. The drain drops events after 24 hours and starts at most five attempts per event. With credentials absent,
-rows remain queued until a drain resumes or the app discards them.
+timestamp. The drain starts at most five attempts per event and removes up to 64 expired rows per tick.
+The expiry pass runs even when delivery is paused or credentials are missing or invalid. Unexpired events remain
+eligible for delivery for up to 24 hours.
 
 A drain claims up to four rows per invocation, each in a committed transaction before making a POST with a five-second
 timeout. The lease prevents another invocation from claiming the same row during normal operation and lets abandoned

@@ -4,12 +4,13 @@ use serde_json::{Map, Value, json};
 use spacetimedb::{ProcedureContext, ReducerContext, Table, Timestamp};
 use std::time::Duration;
 use stdb_error::{DbError, DbResult};
-use stdb_validate::{ValidationError, validate};
+use stdb_validate::{ValidateExt, ValidationError, validate};
 
 mod transport;
 
 const CAPACITY: u64 = 1024;
 const DRAIN_LIMIT: usize = 4;
+const EXPIRY_LIMIT: usize = 64;
 const MAX_ATTEMPTS: u8 = 5;
 const MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 // The host caps outbound HTTP at 180 seconds. Leave room for starting the call after the claim commits.
@@ -36,6 +37,7 @@ mod table {
         #[index(btree)]
         pub app_instance_id: String,
         pub body: String,
+        #[index(btree)]
         pub expires_at: Timestamp,
         #[index(btree)]
         pub available_at: Timestamp,
@@ -151,13 +153,30 @@ fn validate_name(field: &str, name: &str) -> DbResult<()> {
     Ok(())
 }
 
-/// Delivers up to four eligible outbox rows to one Firebase app stream.
+/// Removes expired rows and delivers up to four eligible outbox rows to one Firebase app stream.
 ///
-/// Call from an app-owned scheduled procedure. Read the Measurement Protocol secret from the module environment.
+/// Call from an app-owned scheduled procedure. Pass the Firebase app ID and Measurement Protocol secret from the
+/// module environment, or `None` to pause delivery while still removing up to 64 expired rows per invocation.
 /// The drain requires internal access and performs HTTP between the claim and settlement transactions.
-pub fn drain_firebase_events(ctx: &mut ProcedureContext, firebase_app_id: &str, api_secret: &str) -> DbResult<()> {
+pub fn drain_firebase_events(ctx: &mut ProcedureContext, credentials: Option<(&str, &str)>) -> DbResult<()> {
     ctx.require_internal_access()?;
-    let endpoint = transport::endpoint(firebase_app_id, api_secret)?;
+    let endpoint = prepare_delivery(credentials, |limit| {
+        ctx.with_tx(|tx| {
+            let outbox = tx.db.stdb_firebase_analytics_event_v1();
+            let expired_ids: Vec<_> = outbox
+                .expires_at()
+                .filter(..=tx.timestamp)
+                .take(limit)
+                .map(|row| row.id)
+                .collect();
+            for id in expired_ids {
+                outbox.id().delete(id);
+            }
+        });
+    })?;
+    let Some(endpoint) = endpoint else {
+        return Ok(());
+    };
     for _ in 0..DRAIN_LIMIT {
         let Some(claim) = ctx.with_tx(|tx| {
             let outbox = tx.db.stdb_firebase_analytics_event_v1();
@@ -212,4 +231,39 @@ pub fn drain_firebase_events(ctx: &mut ProcedureContext, firebase_app_id: &str, 
 
 fn retry_delay(attempt: u8) -> Duration {
     Duration::from_secs(30 * 2_u64.pow(u32::from(attempt.saturating_sub(1))))
+}
+
+fn prepare_delivery(credentials: Option<(&str, &str)>, expire_batch: impl FnOnce(usize)) -> DbResult<Option<String>> {
+    expire_batch(EXPIRY_LIMIT);
+    credentials
+        .map(|(app_id, secret)| transport::endpoint(app_id, secret))
+        .transpose()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paused_delivery_expires_a_bounded_batch_and_recovers_capacity() -> DbResult<()> {
+        let mut expired = CAPACITY - 1;
+        let live = 1;
+        let endpoint = prepare_delivery(None, |limit| {
+            expired = expired.saturating_sub(limit as u64);
+        })?;
+
+        assert_eq!(endpoint, None);
+        assert_eq!(expired + live, CAPACITY - EXPIRY_LIMIT as u64);
+        assert!(expired + live < CAPACITY);
+        Ok(())
+    }
+
+    #[test]
+    fn malformed_credentials_do_not_skip_expiry_cleanup() {
+        let mut cleaned = false;
+        let outcome = prepare_delivery(Some(("", "test")), |_| cleaned = true);
+
+        assert!(cleaned);
+        assert!(outcome.is_err());
+    }
 }

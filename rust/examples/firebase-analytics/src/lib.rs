@@ -10,6 +10,7 @@ use spacetimedb::{ProcedureContext, ReducerContext, ScheduleAt, Table, env, proc
 use std::time::Duration;
 use stdb_error::{DbResult, ResultExt};
 use stdb_firebase_analytics::drain_firebase_events;
+use stdb_validate::ValidateExt;
 
 #[env]
 pub struct Env {
@@ -48,8 +49,7 @@ pub fn stdb_firebase_analytics_drain_v1(
     _schedule: StdbFirebaseAnalyticsScheduleV1,
 ) -> Result<(), String> {
     ctx.require_internal_access().map_err(|error| error.to_string())?;
-    let (Some(app_id), Some(secret)) = (ctx.env.FIREBASE_ANALYTICS_APP_ID(), ctx.env.FIREBASE_ANALYTICS_API_SECRET()) else {
-        return Ok(());
-    };
-    drain_firebase_events(ctx, &app_id, &secret).map_err(|error| error.to_string())
+    let app_id = ctx.env.FIREBASE_ANALYTICS_APP_ID();
+    let secret = ctx.env.FIREBASE_ANALYTICS_API_SECRET();
+    drain_firebase_events(ctx, app_id.as_deref().zip(secret.as_deref())).map_err(|error| error.to_string())
 }
