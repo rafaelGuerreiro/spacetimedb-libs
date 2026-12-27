@@ -1,0 +1,20 @@
+[package]
+name = "stdb-telemetry"
+description = "Reducer-side telemetry and reusable property snapshots for SpacetimeDB modules."
+readme = "README.md"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+homepage.workspace = true
+repository.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+blake3.workspace = true
+spacetimedb.workspace = true
+stdb-error.workspace = true
+stdb-validate.workspace = true
+
+[lints]
+workspace = true

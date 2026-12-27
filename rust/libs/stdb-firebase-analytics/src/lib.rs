@@ -6,7 +6,9 @@ use std::time::Duration;
 use stdb_error::{DbError, DbResult};
 use stdb_validate::{ValidateExt, ValidationError, validate};
 
+mod telemetry;
 mod transport;
+pub use telemetry::{FirebasePropertyMapping, FirebaseTelemetryMapping, configure_firebase_mapping, set_firebase_consent};
 
 const CAPACITY: u64 = 1024;
 const DRAIN_LIMIT: usize = 4;
@@ -60,22 +62,7 @@ pub trait FirebaseAnalyticsExt {
 impl FirebaseAnalyticsExt for ReducerContext {
     fn queue_firebase_event(&self, app_instance_id: &str, name: &str, params: &Map<String, Value>) -> DbResult<u64> {
         let body = event_body(self.timestamp, app_instance_id, name, params)?;
-        let outbox = self.db.stdb_firebase_analytics_event_v1();
-        if outbox.count() >= CAPACITY {
-            return Err(DbError::RateLimited("Firebase Analytics outbox is full".into()));
-        }
-
-        let row = outbox
-            .try_insert(StdbFirebaseAnalyticsEventV1 {
-                id: 0,
-                app_instance_id: app_instance_id.into(),
-                body,
-                expires_at: self.timestamp + MAX_AGE,
-                available_at: self.timestamp,
-                attempts: 0,
-            })
-            .map_err(|_| DbError::internal("failed to queue Firebase Analytics event"))?;
-        Ok(row.id)
+        enqueue(self, app_instance_id, body, self.timestamp + MAX_AGE)
     }
 
     fn discard_firebase_events(&self, app_instance_id: &str) {
@@ -86,7 +73,26 @@ impl FirebaseAnalyticsExt for ReducerContext {
     }
 }
 
-fn event_body(timestamp: Timestamp, app_instance_id: &str, name: &str, params: &Map<String, Value>) -> DbResult<String> {
+fn enqueue(ctx: &ReducerContext, app_instance_id: &str, body: String, expires_at: Timestamp) -> DbResult<u64> {
+    let outbox = ctx.db.stdb_firebase_analytics_event_v1();
+    if outbox.count() >= CAPACITY {
+        return Err(DbError::RateLimited("Firebase Analytics outbox is full".into()));
+    }
+
+    outbox
+        .try_insert(StdbFirebaseAnalyticsEventV1 {
+            id: 0,
+            app_instance_id: app_instance_id.into(),
+            body,
+            expires_at,
+            available_at: ctx.timestamp,
+            attempts: 0,
+        })
+        .map(|row| row.id)
+        .map_err(|_| DbError::internal("failed to queue Firebase Analytics event"))
+}
+
+fn validate_app_instance_id(app_instance_id: &str) -> DbResult<()> {
     validate()
         .string()
         .name("app_instance_id")
@@ -102,6 +108,11 @@ fn event_body(timestamp: Timestamp, app_instance_id: &str, name: &str, params: &
             "must be a Firebase SDK app instance ID",
         ));
     }
+    Ok(())
+}
+
+fn event_body(timestamp: Timestamp, app_instance_id: &str, name: &str, params: &Map<String, Value>) -> DbResult<String> {
+    validate_app_instance_id(app_instance_id)?;
     validate_name("event.name", name)?;
     if params.len() > 25 {
         return Err(ValidationError::field_too_large("event.params", 25));
@@ -173,6 +184,7 @@ pub fn drain_firebase_events(ctx: &mut ProcedureContext, credentials: Option<(&s
     let Some(endpoint) = endpoint else {
         return Ok(());
     };
+    ctx.try_with_tx(|tx| telemetry::stage_events(tx))?;
     for _ in 0..DRAIN_LIMIT {
         let Some(claim) = ctx.with_tx(|tx| {
             let outbox = tx.db.stdb_firebase_analytics_event_v1();

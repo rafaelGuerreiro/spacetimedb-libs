@@ -250,6 +250,7 @@ dependencies = [
  "spacetimedb",
  "stdb-error",
  "stdb-firebase-analytics",
+ "stdb-telemetry",
  "stdb-validate",
 ]
 
@@ -781,6 +782,7 @@ dependencies = [
  "serde_json",
  "spacetimedb",
  "stdb-error",
+ "stdb-telemetry",
  "stdb-validate",
 ]
 
@@ -828,6 +830,16 @@ dependencies = [
  "spacetimedb",
  "stdb-error",
  "stdb-macros",
+ "stdb-validate",
+]
+
+[[package]]
+name = "stdb-telemetry"
+version = "0.5.0"
+dependencies = [
+ "blake3",
+ "spacetimedb",
+ "stdb-error",
  "stdb-validate",
 ]
 

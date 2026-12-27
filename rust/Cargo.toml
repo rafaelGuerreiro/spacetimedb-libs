@@ -13,6 +13,7 @@ authors = ["Rafael Guerreiro"]
 license = "MIT"
 
 [workspace.dependencies]
+stdb-telemetry = { path = "libs/stdb-telemetry", version = "0.5.0" }
 stdb-error = { path = "libs/stdb-error", version = "0.5.0" }
 stdb-uuid = { path = "libs/stdb-uuid", version = "0.5.0" }
 stdb-dice = { path = "libs/stdb-dice", version = "0.5.0" }
@@ -29,6 +30,7 @@ stdb-firebase-analytics = { path = "libs/stdb-firebase-analytics", version = "0.
 
 spacetimedb = { version = "^2.19", features = ["unstable"] }
 log = "^0.4"
+blake3 = "^1.8"
 thiserror = "^2.0"
 regex = "^1"
 serde = { version = "^1.0", features = ["derive"] }

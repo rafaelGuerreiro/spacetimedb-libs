@@ -18,7 +18,32 @@ procedure. The crate uses the outgoing HTTP API on SpacetimeDB 2.19. The example
    database, install the singleton interval with an internal migration reducer as the init reducer runs only on creation.
    Use a separate database or clear the queue before switching the Firebase App ID to another stream.
 
-## Enqueue after consent
+## Telemetry adapter
+
+Record metrics with `stdb_telemetry::TelemetryExt::telemetry_service`. Local history is enabled by default, including
+when the Firebase environment is unset. The example's `complete_tutorial_step` records `tutorial.step` with an integer
+step value. After publishing it without any credentials, call `complete_tutorial_step` and inspect the private
+`stdb_telemetry_event_v1` table using the database owner's SQL access.
+
+To turn on dispatch, set the two Firebase environment variables and set `TELEMETRY_OPERATOR_ID` to the example
+operator's SpacetimeDB identity as lowercase hex. Use the example's `configure_analytics_mapping` to store a mapping
+for `tutorial.step` with event `tutorial_step_completed`, value parameter `step`, and an empty property list. The
+operator can also select specific snapshot properties and rename them to event parameters. Only explicitly mapped
+fields enter the request. The adapter maps booleans to 0 or 1. Choose custom Firebase names and supported values,
+and verify event-specific requirements using Google's validation endpoint.
+
+Call `configure_analytics_consent` with the user's identity and verified Firebase SDK app instance ID after consent.
+Pass no instance ID to revoke the binding and discard pending Firebase sends. The example trusts the configured
+operator to verify this binding. Production apps must enforce their own consent and installation ownership rules.
+Events recorded before the current grant are skipped by the adapter.
+
+The scheduled procedure takes up to 64 canonical events per staging pass. It persists its own checkpoint with the
+translated outbox entries. Missing mappings, missing consent and invalid payloads skip external delivery. A full
+outbox leaves the checkpoint before the next event needing delivery. Changing a mapping affects events that have not
+yet been staged, and skipped events remain available locally. Without credentials, staging pauses and the existing
+expiry pass still runs. Only events less than 24 hours old are staged. Delivery never deletes canonical events.
+
+## Direct enqueue after consent
 
 Read the app instance ID from the Firebase Analytics SDK on the device. Forward the exact ID for the active installation
 over an authenticated channel and bind it to the caller before using it. A Firebase App ID identifies the stream. The
