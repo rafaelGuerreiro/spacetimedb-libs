@@ -244,6 +244,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "example-firebase-analytics"
+version = "0.5.0"
+dependencies = [
+ "spacetimedb",
+ "stdb-error",
+ "stdb-firebase-analytics",
+ "stdb-telemetry",
+ "stdb-validate",
+]
+
+[[package]]
 name = "find-msvc-tools"
 version = "0.1.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -764,6 +775,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "stdb-firebase-analytics"
+version = "0.5.0"
+dependencies = [
+ "log",
+ "serde_json",
+ "spacetimedb",
+ "stdb-error",
+ "stdb-telemetry",
+ "stdb-validate",
+]
+
+[[package]]
 name = "stdb-inventory"
 version = "0.5.0"
 dependencies = [
@@ -807,6 +830,16 @@ dependencies = [
  "spacetimedb",
  "stdb-error",
  "stdb-macros",
+ "stdb-validate",
+]
+
+[[package]]
+name = "stdb-telemetry"
+version = "0.5.0"
+dependencies = [
+ "blake3",
+ "spacetimedb",
+ "stdb-error",
  "stdb-validate",
 ]
 

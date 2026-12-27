@@ -1,0 +1,21 @@
+[package]
+name = "example-firebase-analytics"
+description = "Example module: drain a Firebase Analytics outbox."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+spacetimedb.workspace = true
+stdb-error.workspace = true
+stdb-firebase-analytics.workspace = true
+stdb-validate.workspace = true
+stdb-telemetry.workspace = true
+
+[lints]
+workspace = true
